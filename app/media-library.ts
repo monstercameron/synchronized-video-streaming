@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { translate, type MessageKey } from "./i18n/core";
 import { createHash } from "node:crypto";
-import { mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { database } from "./db";
 import { invalidateMedia, type MediaRecord } from "./media-catalog";
@@ -212,9 +212,30 @@ export function scanLibrary(): Promise<ScanResult> {
   return running;
 }
 
+const stalePartMaxAgeMs = 24 * 60 * 60 * 1000;
+
+/**
+ * Remove orphaned `.incoming/*.part` files left behind after an abrupt crash or reboot.
+ * Only touches regular `.part` files untouched for over 24 hours so active uploads and any manual staging files are safe.
+ */
+async function cleanStaleIncoming(root: string) {
+  const incoming = join(root, ".incoming");
+  const entries = await readdir(incoming, { withFileTypes: true }).catch(() => []);
+  const cutoff = Date.now() - stalePartMaxAgeMs;
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".part")) continue;
+    const file = join(incoming, entry.name);
+    const info = await stat(file).catch(() => undefined);
+    if (info && info.mtimeMs < cutoff) {
+      await rm(file, { force: true }).catch(() => {});
+    }
+  }
+}
+
 async function scan(): Promise<ScanResult> {
   const root = mediaRoot();
   await mkdir(root, { recursive: true });
+  await cleanStaleIncoming(root);
   const found: Found[] = [];
   await discover(root, root, 0, found);
 

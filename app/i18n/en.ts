@@ -285,6 +285,7 @@ export const en = {
   "compat.convert": "Needs conversion",
   "upload.err.failed": "The upload failed.",
   "upload.err.dropped": "The connection dropped during the upload.",
+  "upload.err.timeout": "The upload timed out before it finished. Check your connection and try again.",
   "qc.legend": "Your playback quality",
   "qc.group": "Playback quality",
   "qc.single": "This video has a single quality, so this only applies to adaptive (HLS) videos. ",

@@ -10,6 +10,7 @@
 upstream screening_app {
     server 127.0.0.1:8110;
     keepalive 32;
+    keepalive_timeout 4s;
 }
 
 server {
@@ -17,8 +18,11 @@ server {
     listen [::]:80;
     server_name YOUR.DOMAIN;
 
-    # Keep in step with MAX_UPLOAD_GB and MEDIA_QUOTA_GB in .env.
-    client_max_body_size 4g;
+    # Generous cap so Nginx never blocks valid uploads (the app enforces MAX_UPLOAD_GB and MEDIA_QUOTA_GB in .env).
+    client_max_body_size 8g;
+    client_body_timeout 1h;
+    send_timeout 1h;
+    http2_chunk_size 16k;
 
     # Video files: the app checks that the caller is in the room, then answers "X-Accel-Redirect: /_media/<file>" and Nginx
     # sends the file from disk and handles Range requests (seeking) itself. "internal" means browsers cannot ask for it.
@@ -29,8 +33,28 @@ server {
         sendfile_max_chunk 1m;
         tcp_nopush on;
         aio threads;
+        directio 8m;
+        output_buffers 2 1m;
+        send_timeout 1h;
         gzip off;
         add_header Accept-Ranges bytes;
+    }
+
+    # Media proxy (X-Accel-Redirect handoff and direct streaming fallback): avoid disk spooling and premature timeouts.
+    location ~ ^/api/rooms/[A-Za-z0-9_-]+/media/ {
+        proxy_pass http://screening_app;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_connect_timeout 60s;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        send_timeout 1h;
+        gzip off;
     }
 
     # Live room updates: one long-lived response per viewer. Must not be buffered or compressed.
@@ -45,10 +69,12 @@ server {
         proxy_cache off;
         gzip off;
         tcp_nodelay on;
+        proxy_connect_timeout 60s;
         proxy_read_timeout 1h;
+        send_timeout 1h;
     }
 
-    # Uploads: stream to the app as the file arrives.
+    # Uploads: stream to the app as the file arrives without buffering to disk.
     location ~ ^/api/rooms/[A-Za-z0-9_-]+/library/upload$ {
         proxy_pass http://screening_app;
         proxy_http_version 1.1;
@@ -57,8 +83,15 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        client_body_buffer_size 512k;
+        client_body_timeout 1h;
+        send_timeout 1h;
+        proxy_connect_timeout 60s;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+        gzip off;
     }
 
     location / {
@@ -68,5 +101,6 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 60s;
     }
 }

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
-    "start": "next start",
+    "start": "node -r ./scripts/server-timeouts.cjs node_modules/next/dist/bin/next start",
     "typecheck": "next typegen && tsc --noEmit",
     "media:prepare": "node scripts/prepare-media.mjs",
     "media:sample": "node scripts/install-sample.mjs",

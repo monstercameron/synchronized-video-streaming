@@ -8,7 +8,7 @@ import { Failure, problemOf, useI18n, type Problem } from "./i18n";
 import { useListPresence } from "./motion";
 import { watchSiteAccess } from "./site-access-client";
 import { rovingRef } from "./roving";
-import type { ApiError } from "./i18n/core";
+import type { ApiError, MessageKey } from "./i18n/core";
 import type { DeviceProfile } from "./device";
 import { formatDuration, formatSize, resolutionLabel } from "./media-format";
 import type { LibraryItem, MediaInfo, RoomCommand, RoomSnapshot } from "./room-shared";
@@ -29,9 +29,15 @@ function putFile(url: string, file: File, onProgress: (percent: number) => void)
     request.onload = () => {
       if (request.status < 300) return resolve();
       let payload: ApiError | null = null;
-      try { payload = JSON.parse(request.responseText) as ApiError; } catch { /* Not a JSON answer: the generic text is used. */ }
-      reject(new Failure(payload, "upload.err.failed"));
+      try { payload = JSON.parse(request.responseText) as ApiError; } catch { /* Not a JSON answer: use a status-specific fallback. */ }
+      const fallback: MessageKey = request.status === 413 ? "err.upload.tooLarge"
+        : request.status === 507 ? "err.upload.ranOut"
+        : request.status === 408 || request.status === 504 ? "upload.err.timeout"
+        : "upload.err.failed";
+      reject(new Failure(payload, fallback));
     };
+    request.ontimeout = () => reject(new Failure(null, "upload.err.timeout"));
+    request.onabort = () => reject(new Failure(null, "upload.err.dropped"));
     request.onerror = () => reject(new Failure(null, "upload.err.dropped"));
     request.send(file);
   });

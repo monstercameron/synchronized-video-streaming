@@ -153,7 +153,12 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return Response.json({ name: basename(finalName), errors: scan.errors }, { status: 201, headers: noStore });
   } catch (error) {
     if (partial) await rm(partial, { force: true }).catch(() => {});
-    if (error instanceof OutOfSpace) error = new RoomError(507, "err.upload.ranOut");
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (error instanceof OutOfSpace || code === "ENOSPC" || code === "EDQUOT") {
+      error = new RoomError(507, "err.upload.ranOut");
+    } else if (code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE" || (error instanceof Error && error.name === "AbortError")) {
+      error = new RoomError(408, "upload.err.dropped");
+    }
     if (!partial && !request.bodyUsed) await drain(request);
     return roomResponse(error instanceof TooLarge ? new RoomError(413, "err.upload.tooLarge") : error);
   } finally {

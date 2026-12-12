@@ -5,6 +5,7 @@
 upstream screening_app {
     server 127.0.0.1:3000;
     keepalive 32;
+    keepalive_timeout 4s;
 }
 
 # Compress what compresses well. Video, audio and images are already compressed: gzip would only spend CPU.

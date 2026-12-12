@@ -14,7 +14,7 @@ EnvironmentFile=/etc/screening.env
 # for a few percent more CPU (see notes/performance.md, "Server CPU and memory").
 Environment=NODE_OPTIONS="--max-old-space-size=160 --max-semi-space-size=2"
 # Node 24 or newer is required (the app uses the built-in node:sqlite module).
-ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
+ExecStart=/usr/bin/node -r ./scripts/server-timeouts.cjs node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
 Restart=on-failure
 # Keep the service from taking the whole droplet if something goes wrong: slowed down at 320 MB, stopped at 420 MB.
 MemoryHigh=320M

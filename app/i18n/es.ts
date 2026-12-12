@@ -281,6 +281,7 @@ export const es: Record<MessageKey, string> = {
   "compat.convert": "Necesita conversión",
   "upload.err.failed": "La subida falló.",
   "upload.err.dropped": "Se perdió la conexión durante la subida.",
+  "upload.err.timeout": "La subida agotó el tiempo de espera antes de terminar. Revisa tu conexión e inténtalo de nuevo.",
   "qc.legend": "Tu calidad de reproducción",
   "qc.group": "Calidad de reproducción",
   "qc.single": "Este video tiene una sola calidad, así que esto solo se aplica a los videos adaptativos (HLS). ",
