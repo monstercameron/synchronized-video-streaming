@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useState, type RefObject } from "react";
-import { prepareCues, type CueList } from "./subtitle-engine";
+import { parseVtt, prepareCues, type CueList } from "./subtitle-engine";
 import { useI18n } from "./i18n";
 import { updateSubtitleSettings, useSubtitleSettings } from "./subtitle-settings";
+
+// Parsed tracks cached by versioned URL so switching languages back and forth is instant.
+const cueCache = new Map<string, CueList>();
 
 export type Caption = { source: string; language: string; label: string };
 
@@ -41,35 +44,54 @@ export function useSubtitleTrack(videoRef: RefObject<HTMLVideoElement | null>, c
   const [list, setList] = useState<CueList>();
   const signature = captions.map(caption => caption.source).join("|");
 
+  const activeSource = index >= 0 ? captions[index]?.source : undefined;
+
   useEffect(() => {
     const video = videoRef.current;
-    setList(undefined);
-    if (!video) return;
-    const elements = [...video.querySelectorAll("track")];
-    elements.forEach((element, position) => {
-      element.track.mode = position !== index ? "disabled" : nativeFullscreen ? "showing" : "hidden";
-    });
-    const track = elements[index]?.track;
-    if (!track) return;
+    if (video) {
+      const elements = [...video.querySelectorAll("track")];
+      elements.forEach((element, position) => {
+        // Only enable native <track> rendering inside iPhone's native full-screen player;
+        // everywhere else we fetch & parse directly into SubtitleLayer so cues never stall on Chrome <track> load races.
+        element.track.mode = nativeFullscreen && position === 0 ? "showing" : "disabled";
+      });
+    }
+    if (!activeSource || nativeFullscreen) {
+      setList(undefined);
+      return;
+    }
 
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const read = () => {
-      if (cancelled || !track.cues) return false;
-      const raw = [...track.cues].map(cue => ({ startTime: cue.startTime, endTime: cue.endTime, text: (cue as VTTCue).text ?? "" }));
-      setList(prepareCues(raw));
-      return true;
-    };
-    const onLoad = () => { read(); };
-    elements[index].addEventListener("load", onLoad);
-    // Cues can arrive before or after we start listening, so also look now and again shortly.
-    if (!read()) retry = setTimeout(read, 400);
-    return () => {
-      cancelled = true;
-      if (retry) clearTimeout(retry);
-      elements[index]?.removeEventListener("load", onLoad);
-    };
-  }, [videoRef, index, signature, nativeFullscreen]);
+    const cached = cueCache.get(activeSource);
+    if (cached) {
+      setList(cached);
+      return;
+    }
+
+    setList(undefined);
+    const controller = new AbortController();
+    void fetch(activeSource, { signal: controller.signal, credentials: "same-origin" })
+      .then(response => (response.ok ? response.text() : Promise.reject(new Error(`HTTP ${response.status}`))))
+      .then(text => {
+        if (controller.signal.aborted) return;
+        const parsed = parseVtt(text);
+        if (cueCache.size >= 24) {
+          const oldest = cueCache.keys().next().value;
+          if (oldest !== undefined) cueCache.delete(oldest);
+        }
+        cueCache.set(activeSource, parsed);
+        setList(parsed);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        const fallbackTrack = videoRef.current?.querySelector("track")?.track;
+        if (fallbackTrack?.cues && fallbackTrack.cues.length > 0) {
+          const raw = [...fallbackTrack.cues].map(cue => ({ startTime: cue.startTime, endTime: cue.endTime, text: (cue as VTTCue).text ?? "" }));
+          setList(prepareCues(raw));
+        }
+      });
+
+    return () => { controller.abort(); };
+  }, [videoRef, index, activeSource, signature, nativeFullscreen]);
 
   function select(next: number) {
     updateSubtitleSettings({ trackLang: next < 0 ? "off" : captionId(captions[next], next) });

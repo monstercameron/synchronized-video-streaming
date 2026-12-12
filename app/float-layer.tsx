@@ -1,111 +1,132 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { memo, useEffect, useRef, type RefObject } from "react";
 import type { Reaction } from "./room-shared";
-
-type Floater = { id: string; emoji: string; name: string; own: boolean; lane: number; size: number; speed: number; travel: number };
-type Arriving = Pick<Floater, "id" | "emoji" | "name" | "own">;
 
 export type FloatHandle = { add: (reaction: Reaction, name: string, own: boolean) => void };
 
-/** At most this many new emoji appear in one frame. A burst arrives over a few frames instead of all at once. */
-const spawnsPerFrame = 3;
-
 /**
- * The emoji that scroll across the video.
+ * Silky-smooth floating emoji reactions driven directly via the Web Animations API.
  *
- * Kept in step with the display on purpose:
- *  - The movement is a CSS animation of `transform` only, so the browser runs it on the compositor, on the display's own
- *    clock, whatever the page's JavaScript is doing. Nothing here moves an emoji frame by frame.
- *  - New emoji are queued and added inside one requestAnimationFrame, at most a few per frame. The change is committed
- *    synchronously inside that callback (flushSync), so the emoji is in the page for the very frame that is about to be
- *    drawn and its animation starts on that frame, not one later. A burst never causes one big layout pass.
- *  - Each emoji's travel distance is a fixed number of pixels worked out when it appears. The keyframes then never need
- *    to be recalculated, which they would if they depended on the container's size while it is being resized.
- *  - Emoji that have finished are removed in the same per-frame step, not one render each.
- *
- * It owns its own state and is filled through a handle, so a burst re-renders only this small layer.
+ * Why direct DOM + WAAPI instead of React state per floater:
+ *  - Spamming 15+ reactions per second triggers ZERO React re-renders and ZERO layout thrash.
+ *  - Every animation runs strictly on `transform` + `opacity` on the GPU compositor thread.
+ *  - Round-robin jittered lanes prevent bursts from colliding into one clump, and each emoji gets
+ *    a gentle sinusoidal bob + pop-in scale + soft fade-out at the exit edge.
  */
+const LANES = 10;
+
 export const FloatLayer = memo(function FloatLayer({ handle, max }: { handle: RefObject<FloatHandle | null>; max: number }) {
-  const [floaters, setFloaters] = useState<Floater[]>([]);
-  const layer = useRef<HTMLDivElement>(null);
-  const limit = useRef(max);
-  const queue = useRef<Arriving[]>([]);
-  const finished = useRef(new Set<string>());
-  const frame = useRef(0);
-
-  // The single per-frame step: bring in the next few emoji and drop the ones that have finished, in one render.
-  const step = useCallback(() => {
-    frame.current = 0;
-    // One read of the layer's size per frame, shared by everything that appears in it.
-    const width = layer.current?.clientWidth || 360;
-    const arriving = queue.current.splice(0, spawnsPerFrame).map((item): Floater => {
-      const size = 0.85 + Math.random() * 0.5;
-      // Far enough to leave the picture: its width, the emoji itself and its name tag (capped at 10rem in the stylesheet).
-      return { ...item, lane: Math.random(), size, speed: 3.4 + Math.random() * 1.6, travel: Math.round(width + 160 + size * 2.25 * 16 * 1.5) };
-    });
-    const gone = new Set(finished.current);
-    finished.current.clear();
-    if (arriving.length || gone.size) {
-      // Safe here: this runs from a requestAnimationFrame callback, never during a render.
-      flushSync(() => {
-        setFloaters(list => {
-          const kept = gone.size ? list.filter(item => !gone.has(item.id)) : list;
-          return arriving.length ? [...kept, ...arriving].slice(-limit.current) : kept;
-        });
-      });
-    }
-    if (queue.current.length) frame.current = requestAnimationFrame(step);
-  }, []);
-
-  const schedule = useCallback(() => {
-    if (!frame.current) frame.current = requestAnimationFrame(step);
-  }, [step]);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const limitRef = useRef(max);
+  const activeRef = useRef<HTMLElement[]>([]);
+  const laneCursorRef = useRef(0);
 
   useEffect(() => {
-    limit.current = max;
-    const add: FloatHandle["add"] = (reaction, name, own) => {
-      queue.current.push({ id: reaction.id, emoji: reaction.emoji, name, own });
-      // Never let a flood queue up without bound: only the newest few can be on screen anyway.
-      if (queue.current.length > max * 2) queue.current.splice(0, queue.current.length - max * 2);
-      schedule();
-    };
-    handle.current = { add };
+    limitRef.current = max;
+  }, [max]);
 
-    // For measuring: localStorage.setItem("screening-debug", "1") adds window.__floatBurst(count).
+  useEffect(() => {
+    const reducedMotion = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const isLite = () => typeof document !== "undefined" && document.documentElement.dataset.perf === "lite";
+
+    const spawn: FloatHandle["add"] = (reaction, name, own) => {
+      const container = layerRef.current;
+      if (!container) return;
+
+      // Trim oldest if we hit the live cap.
+      while (activeRef.current.length >= limitRef.current) {
+        const oldest = activeRef.current.shift();
+        oldest?.remove();
+      }
+
+      const width = container.clientWidth || 360;
+      const laneIdx = laneCursorRef.current++ % LANES;
+      // Spread across lanes with slight jitter so rapid spam fans out cleanly across the picture.
+      const topPct = 6 + ((laneIdx + 0.15 + Math.random() * 0.7) / LANES) * 66;
+      const scale = 0.88 + Math.random() * 0.42;
+      const travel = Math.round(width + 150 + scale * 48);
+      const durationMs = Math.round((3.4 + Math.random() * 1.4) * 1000);
+      const bobPx = Math.round((14 + Math.random() * 18) * (Math.random() < 0.5 ? 1 : -1));
+      const tiltDeg = Math.round((-8 + Math.random() * 16) * 10) / 10;
+
+      const el = document.createElement("span");
+      el.className = "floater floater-waapi";
+      el.dataset.own = String(own);
+      el.style.top = `${topPct.toFixed(2)}%`;
+      el.style.setProperty("--size", `${(scale * 2.25).toFixed(2)}rem`);
+
+      const glyph = document.createElement("b");
+      glyph.textContent = reaction.emoji;
+      el.appendChild(glyph);
+
+      if (name && !isLite()) {
+        const tag = document.createElement("i");
+        tag.textContent = name;
+        el.appendChild(tag);
+      }
+
+      container.appendChild(el);
+      activeRef.current.push(el);
+
+      const cleanup = () => {
+        const idx = activeRef.current.indexOf(el);
+        if (idx >= 0) activeRef.current.splice(idx, 1);
+        el.remove();
+      };
+
+      const keyframes: Keyframe[] = reducedMotion()
+        ? [
+            { opacity: 0, transform: "translate3d(-50%, 0.5rem, 0) scale(0.75)" },
+            { opacity: 1, transform: "translate3d(-50%, 0, 0) scale(1.06)", offset: 0.18 },
+            { opacity: 1, transform: "translate3d(-50%, 0, 0) scale(1)", offset: 0.8 },
+            { opacity: 0, transform: "translate3d(-50%, -0.5rem, 0) scale(0.92)" },
+          ]
+        : [
+            { opacity: 0, transform: `translate3d(0, 0, 0) scale(0.55) rotate(${tiltDeg}deg)` },
+            { opacity: 1, transform: `translate3d(${Math.round(-travel * 0.1)}px, ${Math.round(bobPx * 0.6)}px, 0) scale(1.08) rotate(${(-tiltDeg * 0.4).toFixed(1)}deg)`, offset: 0.1 },
+            { opacity: 1, transform: `translate3d(${Math.round(-travel * 0.35)}px, ${-bobPx}px, 0) scale(1) rotate(${(tiltDeg * 0.5).toFixed(1)}deg)`, offset: 0.35 },
+            { opacity: 1, transform: `translate3d(${Math.round(-travel * 0.65)}px, ${bobPx}px, 0) scale(1) rotate(${(-tiltDeg * 0.4).toFixed(1)}deg)`, offset: 0.65 },
+            { opacity: 0.92, transform: `translate3d(${Math.round(-travel * 0.88)}px, ${Math.round(-bobPx * 0.5)}px, 0) scale(0.96) rotate(${(tiltDeg * 0.3).toFixed(1)}deg)`, offset: 0.88 },
+            { opacity: 0, transform: `translate3d(${-travel}px, 0, 0) scale(0.85) rotate(0deg)` },
+          ];
+
+      if (reducedMotion()) {
+        el.style.insetInlineStart = "50%";
+      }
+
+      if (typeof el.animate === "function") {
+        const anim = el.animate(keyframes, {
+          duration: reducedMotion() ? 1500 : durationMs,
+          easing: "cubic-bezier(0.22, 0.61, 0.36, 1)",
+          fill: "forwards",
+        });
+        anim.onfinish = cleanup;
+        anim.oncancel = cleanup;
+      } else {
+        setTimeout(cleanup, durationMs);
+      }
+    };
+
+    handle.current = { add: spawn };
+
     try {
       if (localStorage.getItem("screening-debug")) {
         (window as unknown as { __floatBurst?: (count: number) => void }).__floatBurst = count => {
-          for (let index = 0; index < count; index++) add({ id: `debug-${performance.now()}-${index}`, authorId: "debug", emoji: ["❤️", "😂", "🔥", "👏"][index % 4], at: Date.now() }, "Debug", false);
+          const sample = ["❤️", "😂", "🔥", "👏", "🤯", "💀", "🍿", "💯"];
+          for (let index = 0; index < count; index++) {
+            setTimeout(() => spawn({ id: `debug-${performance.now()}-${index}`, authorId: "debug", emoji: sample[index % sample.length], at: Date.now() }, "Debug", index % 2 === 0), index * 25);
+          }
         };
       }
-    } catch { /* Storage can be blocked. */ }
+    } catch { /* ignore */ }
 
+    const active = activeRef.current;
     return () => {
       handle.current = null;
-      if (frame.current) cancelAnimationFrame(frame.current);
-      frame.current = 0;
+      while (active.length) active.pop()?.remove();
     };
-  }, [handle, max, schedule]);
+  }, [handle]);
 
-  const retire = (id: string) => {
-    finished.current.add(id);
-    schedule();
-  };
-
-  return (
-    <div className="floaters" ref={layer} aria-hidden="true">
-      {floaters.map(floater => (
-        <span
-          key={floater.id} className="floater" data-own={floater.own}
-          style={{ top: `${6 + floater.lane * 66}%`, "--size": `${floater.size * 2.25}rem`, "--speed": `${floater.speed}s`, "--travel": `${floater.travel}px` } as CSSProperties}
-          onAnimationEnd={() => retire(floater.id)}
-        >
-          <b>{floater.emoji}</b>
-          {floater.name && <i>{floater.name}</i>}
-        </span>
-      ))}
-    </div>
-  );
+  return <div className="floaters" ref={layerRef} aria-hidden="true" />;
 });

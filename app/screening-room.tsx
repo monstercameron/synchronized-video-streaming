@@ -24,6 +24,7 @@ import { applyPatch, cleanCodeInput, isCustomCode, isRoomId, mediaUrl, normalize
 // Opened only on demand, so they are not part of what a phone has to download and parse to show the room.
 const VideoDetails = dynamic(() => import("./video-details").then(module => module.VideoDetails));
 const QuickReply = dynamic(() => import("./quick-reply").then(module => module.QuickReply));
+const YouTubePlayer = dynamic(() => import("./youtube-player").then(module => module.YouTubePlayer));
 
 // "gone": the link points at a room that is not open (closed, or never was). The person is offered a way forward instead of a name form.
 type Connection = "checking" | "join" | "connecting" | "connected" | "reconnecting" | "unavailable" | "gone";
@@ -78,6 +79,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
   const defaultPassword = useDefaultPasswordNotice();
   const [quickReply, setQuickReply] = useState<string>();
   const [replyRequest, setReplyRequest] = useState<{ name: string; n: number }>();
+  const [typingUntil, setTypingUntil] = useState<Record<string, number>>({});
   /** Back to the join form, saying why (or that leaving worked). Used when the admin removes this browser, closes the room, or the person leaves. */
   const backToJoin = useCallback((key: "room.kicked" | "room.closed" | "room.left", closed?: boolean) => {
     const was = latestRoom.current;
@@ -101,6 +103,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
     setDetailsOpen(false);
     setQuickReply(undefined);
     setReplyRequest(undefined);
+    setTypingUntil({});
     const url = new URL(window.location.href);
     url.searchParams.delete("room");
     window.history.replaceState(null, "", url);
@@ -266,9 +269,26 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
             const message = JSON.parse(data) as RoomMessage;
             noteMessages([message]);
             setRoom(previous => previous && { ...previous, messages: mergeMessages(previous.messages, [message]) });
+            setTypingUntil(prev => {
+              if (!(message.authorId in prev)) return prev;
+              const next = { ...prev };
+              delete next[message.authorId];
+              return next;
+            });
             addBubble(message);
           } else if (name === "reaction") {
             addFloater(JSON.parse(data) as Reaction);
+          } else if (name === "typing") {
+            const evt = JSON.parse(data) as { memberId: string; on: boolean };
+            setTypingUntil(prev => {
+              if (!evt.on) {
+                if (!(evt.memberId in prev)) return prev;
+                const next = { ...prev };
+                delete next[evt.memberId];
+                return next;
+              }
+              return { ...prev, [evt.memberId]: Date.now() + 4500 };
+            });
           } else if (name === "kicked" || name === "closed" || name === "left") {
             // This browser was taken out of the room (or chose to leave). Stop listening and go back to the join form.
             stream?.close();
@@ -388,7 +408,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
   );
   const reactionLayer = useMemo(() => (
     <>
-      <FloatLayer handle={floatLayer} max={profile.lowEnd ? 10 : 40} />
+      <FloatLayer handle={floatLayer} max={profile.lowEnd ? 16 : 64} />
       <BubbleLayer handle={bubbleLayer} onReply={startReply} max={profile.lowEnd ? 2 : 3} />
     </>
   ), [profile.lowEnd, startReply]);
@@ -400,6 +420,34 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
   useEffect(() => { if (notice && connection === "join") noticeRef.current?.focus({ preventScroll: true }); }, [notice, connection]);
   useEffect(() => { if (connection === "gone") goneTitleRef.current?.focus({ preventScroll: true }); }, [connection]);
   // The tab title follows the room: the video that is playing, then the app's name.
+  // Auto-expire typing indicators once their timeout passes.
+  useEffect(() => {
+    const entries = Object.entries(typingUntil);
+    if (!entries.length) return;
+    const earliest = Math.min(...entries.map(([, until]) => until));
+    const wait = Math.max(50, earliest - Date.now() + 50);
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setTypingUntil(prev => {
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [id, until] of Object.entries(prev)) {
+          if (until > now) next[id] = until;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [typingUntil]);
+
+  const typingIds = useMemo(() => {
+    const now = Date.now();
+    return Object.entries(typingUntil)
+      .filter(([id, until]) => until > now && id !== room?.youId)
+      .map(([id]) => id);
+  }, [typingUntil, room?.youId]);
+
   const tabTitle = room && media ? `${media.title} · ${t("room.title.default")}` : t("room.title.default");
   useEffect(() => { document.title = tabTitle; }, [tabTitle]);
 
@@ -432,15 +480,28 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
 
       <section className="stage" aria-label={t("stage.label")}>
         {room && media ? (
-          <VideoPlayer
-            key={`${media.id}-${media.version}`}
-            title={media.title} kind={media.kind} media={media} quality={quality} onQuality={setQuality}
-            source={mediaUrl(room.id, media, media.kind === "file" ? `file?v=${media.version}` : media.entry)}
-            poster={media.hasPoster ? mediaUrl(room.id, media, `poster?v=${media.version}`) : undefined}
-            captions={captions} lite={profile.lowEnd}
-            room={playerRoom}
-            overlay={reactionLayer} onChat={startReply} leaveControl={leaveControl}
-          />
+          media.kind === "youtube" ? (
+            <YouTubePlayer
+              key={`${media.id}-${media.version}`}
+              videoId={media.entry}
+              title={media.title}
+              media={media}
+              room={playerRoom}
+              overlay={reactionLayer}
+              onChat={startReply}
+              leaveControl={leaveControl}
+            />
+          ) : (
+            <VideoPlayer
+              key={`${media.id}-${media.version}`}
+              title={media.title} kind={media.kind} media={media} quality={quality} onQuality={setQuality}
+              source={mediaUrl(room.id, media, media.kind === "file" ? `file?v=${media.version}` : media.entry)}
+              poster={media.hasPoster ? mediaUrl(room.id, media, `poster?v=${media.version}`) : undefined}
+              captions={captions} lite={profile.lowEnd}
+              room={playerRoom}
+              overlay={reactionLayer} onChat={startReply} leaveControl={leaveControl}
+            />
+          )
         ) : (
           <div className="stage-empty" data-join={!room}>
             {leaveControl && <div className="player-leave">{leaveControl}</div>}
@@ -455,7 +516,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
       </section>
 
       {room ? (
-        <RoomPanel room={room} identityName={identity?.name} isHost={isHost} send={send} quality={quality} onQuality={setQuality} profile={profile} replyRequest={replyRequest} />
+        <RoomPanel room={room} identityName={identity?.name} isHost={isHost} send={send} quality={quality} onQuality={setQuality} profile={profile} replyRequest={replyRequest} typingIds={typingIds} />
       ) : (
         <aside className="sheet" aria-labelledby="join-title">
           <h1 id="join-title" ref={goneTitleRef} tabIndex={-1}>{connection === "gone" ? t("join.gone.title") : roomId ? t("join.title.link") : t("join.title.new")}</h1>

@@ -1,5 +1,8 @@
 import type { MessageKey } from "./i18n/en";
-export const REACTIONS = ["❤️", "😂", "😮", "😢", "👏", "🔥", "👍", "🎉"] as const;
+export const REACTIONS = [
+  "❤️", "😂", "🔥", "👏", "😮", "😭", "💀", "🤯",
+  "👀", "😱", "😍", "🎉", "👍", "💯", "🍿", "🤡",
+] as const;
 
 /** A short-lived emoji burst. Reactions are never stored, only relayed. */
 export type Reaction = { id: string; authorId: string; emoji: string; at: number };
@@ -49,8 +52,8 @@ export type MediaInfo = {
   /** Changes when a lookup is saved or removed ("" while there is none), so a viewer knows to fetch the details again. */
   metaVersion: string;
   duration: number;
-  /** "file" is a single progressive file (MP4, WebM, ...). "hls" is a segmented, adaptive package. */
-  kind: "file" | "hls";
+  /** "file" is a single progressive file, "hls" is an adaptive package, "youtube" is a synced YouTube embed. */
+  kind: "file" | "hls" | "youtube";
   /** Changes when the file on disk changes, so browsers do not reuse a stale cached copy. */
   version: string;
   /** Path of the playable entry under the video: "file", or "hls/<playlist>". */
@@ -120,6 +123,7 @@ export type RoomEvent =
   | { type: "state"; shared?: SharedRoomState }
   | { type: "chat"; message: RoomMessage }
   | { type: "reaction"; reaction: Reaction }
+  | { type: "typing"; memberId: string; on: boolean; at: number }
   /** The admin removed one person (that person is told and disconnected; everyone else ignores it). */
   | { type: "kick"; memberId: string; left?: boolean; last?: boolean }
   /** The admin closed the room: everybody in it is told and disconnected. */
@@ -150,12 +154,15 @@ export type RoomCommand =
   | { type: "play" | "pause" }
   | { type: "seek"; position: number }
   | { type: "load"; mediaId: string }
+  | { type: "loadYouTube"; url: string; title?: string }
+  | { type: "syncDuration"; mediaId: string; duration: number }
   | { type: "health"; level: MemberHealth }
   | { type: "nudge" }
   /** This device has been waiting for video data for a few seconds (on), or has caught up again (off). */
   | { type: "buffering"; on: boolean }
   | { type: "chat"; text: string }
   | { type: "react"; emoji: string }
+  | { type: "typing"; on: boolean }
   /** This person leaves the room. */
   | { type: "leave" };
 

@@ -29,14 +29,15 @@ function rangeOf(header: string | null, size: number): { start: number; end: num
  * byte serving is handed to Nginx after this route has authorized the request.
  */
 export async function serveFile(request: Request, file: string, { type, cache }: Options) {
-  const info = await stat(file).catch(() => undefined);
-  if (!info?.isFile()) return new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
-
   const prefix = process.env.MEDIA_ACCEL_PREFIX;
   if (prefix) {
+    // resolveMediaFile already verified the file exists inside mediaRoot; hand straight to Nginx without an extra stat().
     const path = relative(mediaRoot(), file).split(sep).map(encodeURIComponent).join("/");
     return new Response(null, { headers: { "X-Accel-Redirect": `${prefix.replace(/\/$/, "")}/${path}`, "Content-Type": type, "Cache-Control": cache } });
   }
+
+  const info = await stat(file).catch(() => undefined);
+  if (!info?.isFile()) return new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
 
   const etag = `W/"${info.size.toString(36)}-${Math.round(info.mtimeMs).toString(36)}"`;
   const headers: Record<string, string> = {

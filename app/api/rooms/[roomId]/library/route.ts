@@ -1,10 +1,8 @@
-import { rm } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
 import type { NextRequest } from "next/server";
 import { getMedia, listMedia, toLibraryItem } from "../../../../media-catalog";
 import { imageExtensions, mediaRoot, scanLibrary, scannedAgo, subtitleExtensions, videoExtensions } from "../../../../media-library";
-import { clearMeta } from "../../../../media-meta";
-import { storage, usageChanged } from "../../../../media-quota";
+import { storage } from "../../../../media-quota";
+import { deleteMediaFiles } from "../../../../media-retention";
 import { assertAdmin, isAdmin } from "../../../../admin-auth";
 import { assertSameOrigin, getSession, noStore, roomResponse } from "../../../../room-http";
 import { requireMembership, RoomError } from "../../../../room-store";
@@ -49,23 +47,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     if (!media) throw new RoomError(404, "err.media.notInLibrary");
     if (room.mediaId === media.id) throw new RoomError(409, "err.delete.playing");
 
-    const root = mediaRoot();
-    const inside = (relative: string) => {
-      const target = resolve(root, relative);
-      // Never delete the media folder itself or anything outside it.
-      if (!target.startsWith(root + sep)) throw new RoomError(400, "err.file.outside");
-      return target;
-    };
-    if (media.kind === "hls") {
-      const folder = dirname(media.relPath);
-      if (!folder || folder === ".") throw new RoomError(400, "err.delete.noFolder");
-      await rm(inside(folder), { recursive: true, force: true });
-    } else {
-      const files = [media.relPath, ...media.captions.map(caption => caption.file), ...(media.poster ? [media.poster] : [])];
-      for (const file of files) await rm(inside(file), { force: true });
-    }
-    clearMeta(media.id);
-    usageChanged();
+    await deleteMediaFiles(media);
     // The scan drops the video from the catalog and moves any room that was showing it onto another one.
     await scanLibrary();
     return Response.json({ storage: await storage() }, { headers: noStore });

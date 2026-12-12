@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { RoomError, sessionToken } from "./room-store";
 import { isMediaId, REACTIONS, type RoomCommand } from "./room-shared";
+import { isYouTubeMediaId } from "./youtube";
 import { translate } from "./i18n/core";
 
 export const cookieName = "screening-session";
@@ -45,9 +46,20 @@ export function readCommand(body: Record<string, unknown>): RoomCommand {
   if (body.type === "leave") return { type: "leave" };
   if (body.type === "buffering" && typeof body.on === "boolean") return { type: "buffering", on: body.on };
   if (body.type === "health" && (body.level === "ok" || body.level === "struggling")) return { type: "health", level: body.level };
-  if (body.type === "load" && isMediaId(body.mediaId)) return { type: "load", mediaId: body.mediaId };
+  if (body.type === "load" && (isMediaId(body.mediaId) || isYouTubeMediaId(body.mediaId))) return { type: "load", mediaId: body.mediaId };
+  if (body.type === "loadYouTube" && typeof body.url === "string") {
+    const url = body.url.trim();
+    if (url.length && url.length <= 500) return { type: "loadYouTube", url };
+    throw new RoomError(400, "err.youtube.invalid");
+  }
+  if (body.type === "syncDuration" && isYouTubeMediaId(body.mediaId) && typeof body.duration === "number" && Number.isFinite(body.duration) && body.duration > 0 && body.duration <= 86400) {
+    return { type: "syncDuration", mediaId: body.mediaId, duration: body.duration };
+  }
   if (body.type === "react" && typeof body.emoji === "string" && (REACTIONS as readonly string[]).includes(body.emoji)) {
     return { type: "react", emoji: body.emoji };
+  }
+  if (body.type === "typing" && typeof body.on === "boolean") {
+    return { type: "typing", on: body.on };
   }
   throw new RoomError(400, "err.action.invalid");
 }

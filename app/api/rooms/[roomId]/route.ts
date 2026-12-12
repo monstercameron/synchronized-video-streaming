@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { applyCommand, closeOwnedRoom, requireMembership, roomExists, roomSnapshot, serverTime } from "../../../room-store";
 import { assertSameOrigin, getSession, noStore, readBody, readCommand, roomResponse } from "../../../room-http";
+import { extractYouTubeId, fetchYouTubeTitle } from "../../../youtube";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ roomId: string }> };
@@ -18,9 +19,13 @@ export async function GET(request: NextRequest, { params }: Context) {
 
 export async function POST(request: NextRequest, { params }: Context) {
   try {
-    const command = readCommand(await readBody(request));
+    let command = readCommand(await readBody(request));
     const { roomId } = await params;
     const member = requireMembership(roomId, getSession(request));
+    if (command.type === "loadYouTube" && member.you.id === member.room.hostId) {
+      const videoId = extractYouTubeId(command.url);
+      if (videoId) command = { ...command, title: await fetchYouTubeTitle(videoId) };
+    }
     applyCommand(member, command);
     // Leaving says whether the room closed, including rooms with no owner to keep them open.
     if (command.type === "leave") return Response.json({ closed: !roomExists(roomId) }, { headers: noStore });

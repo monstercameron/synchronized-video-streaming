@@ -41,6 +41,40 @@ export function ChatComposer({ members, youId, send, onSent, handle }: {
   const [error, setError] = useState<Problem>();
   const field = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const typingActive = useRef(false);
+  const lastTypingSent = useRef(0);
+  const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopTyping = () => {
+    if (typingStopTimer.current) { clearTimeout(typingStopTimer.current); typingStopTimer.current = null; }
+    if (!typingActive.current) return;
+    typingActive.current = false;
+    lastTypingSent.current = 0;
+    void send({ type: "typing", on: false }).catch(() => {});
+  };
+
+  const noteTyping = (nextValue: string) => {
+    if (!nextValue.trim()) {
+      stopTyping();
+      return;
+    }
+    const now = Date.now();
+    if (!typingActive.current || now - lastTypingSent.current >= 2500) {
+      typingActive.current = true;
+      lastTypingSent.current = now;
+      void send({ type: "typing", on: true }).catch(() => {});
+    }
+    if (typingStopTimer.current) clearTimeout(typingStopTimer.current);
+    typingStopTimer.current = setTimeout(() => { stopTyping(); }, 3500);
+  };
+
+  useEffect(() => () => {
+    if (typingStopTimer.current) clearTimeout(typingStopTimer.current);
+    if (typingActive.current) {
+      typingActive.current = false;
+      void send({ type: "typing", on: false }).catch(() => {});
+    }
+  }, [send]);
 
   const before = draft.slice(0, caret);
   const query = mentionClosed ? undefined : mentionQuery.exec(before)?.[1];
@@ -108,6 +142,7 @@ export function ChatComposer({ members, youId, send, onSent, handle }: {
     setSending(true);
     setError(undefined);
     try {
+      stopTyping();
       onSent();
       await send({ type: "chat", text });
       setDraft(value => value.trim() === text ? "" : value);
@@ -163,7 +198,15 @@ export function ChatComposer({ members, youId, send, onSent, handle }: {
           role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={suggestions.length > 0}
           aria-controls={suggestions.length > 0 ? listId : undefined} aria-activedescendant={suggestions.length > 0 ? `${listId}-${active}` : undefined}
           enterKeyHint="send" autoComplete="off" maxLength={500} value={draft}
-          onChange={event => { setDraft(event.target.value); setCaret(event.target.selectionStart ?? event.target.value.length); setMentionClosed(false); setPick(0); }}
+          onChange={event => {
+            const next = event.target.value;
+            setDraft(next);
+            setCaret(event.target.selectionStart ?? next.length);
+            setMentionClosed(false);
+            setPick(0);
+            noteTyping(next);
+          }}
+          onBlur={stopTyping}
           onSelect={event => setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
           onKeyDown={onKey}
         />

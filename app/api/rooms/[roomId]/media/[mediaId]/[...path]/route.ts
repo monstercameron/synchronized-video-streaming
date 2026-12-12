@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getMedia } from "../../../../../../media-catalog";
+import { getMedia, touchMediaWatched } from "../../../../../../media-catalog";
 import { contentTypes, readCaptions, resolveMediaFile } from "../../../../../../media-library";
 import { serveFile } from "../../../../../../media-serve";
 import { getSession, roomResponse } from "../../../../../../room-http";
@@ -32,6 +32,7 @@ export async function GET(request: NextRequest, { params }: Context) {
 
     const target = await resolveMediaFile(media, path);
     if (!target) throw unavailable();
+    if (path[0] !== "poster") touchMediaWatched(media.id);
     const playlist = target.extension === ".m3u8";
     return await serveFile(request, target.file, {
       type: contentTypes[target.extension] ?? "application/octet-stream",

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useEffect, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
 import { countRender } from "./debug-renders";
 import { useI18n } from "./i18n";
 
@@ -18,12 +18,14 @@ export function formatTime(seconds: number) {
  * move one number. Here only this small component updates. On a weak phone that is the difference between the page
  * being idle and being busy all the time while the film plays.
  */
-export const PlayerTimeline = memo(function PlayerTimeline({ videoRef, duration, lite, disabled, onSeek, onScrub }: {
+export const PlayerTimeline = memo(function PlayerTimeline({ videoRef, duration, lite, disabled, locked, onSeek, onScrub }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   duration: number;
   /** Weak device: the bar moves about once a second instead of four times. */
   lite?: boolean;
   disabled: boolean;
+  /** A viewer: the bar shows where the film is but only the host can move it (said in a tooltip). */
+  locked?: boolean;
   /** Ask for a new position. The returned promise settles when the jump has happened, which is when the preview is dropped. */
   onSeek: (position: number) => Promise<void> | void;
   onScrub: (scrubbing: boolean) => void;
@@ -35,6 +37,8 @@ export const PlayerTimeline = memo(function PlayerTimeline({ videoRef, duration,
   const [loaded, setLoaded] = useState(0);
   // Where the thumb is while it is being dragged or a jump is on its way, so the bar never snaps back in between.
   const [preview, setPreview] = useState<number>();
+  // The time under the mouse (or the finger while dragging), shown in a small label above the bar before anything moves.
+  const [hover, setHover] = useState<{ at: number; time: number }>();
 
   useEffect(() => {
     const video = videoRef.current;
@@ -74,6 +78,13 @@ export const PlayerTimeline = memo(function PlayerTimeline({ videoRef, duration,
     "--buffered": `${duration ? (Math.max(loaded, position) / duration) * 100 : 0}%`,
   } as CSSProperties;
 
+  function point(event: PointerEvent<HTMLInputElement>) {
+    if (disabled || !duration || (event.pointerType !== "mouse" && event.buttons === 0)) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const at = Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width)));
+    setHover({ at, time: at * duration });
+  }
+
   function change(value: number) {
     setPreview(value);
     // Only the newest request settles; an older one is replaced by it, so it can leave the preview alone.
@@ -81,24 +92,29 @@ export const PlayerTimeline = memo(function PlayerTimeline({ videoRef, duration,
   }
 
   return (
-    <div className="player-timeline">
+    <div className="player-timeline" data-locked={!!locked} title={locked ? t("player.seekHostOnly") : undefined}>
       <span aria-hidden="true">{formatTime(position)}</span>
-      <input
-        type="range"
-        aria-label={t("player.position")}
-        aria-valuetext={t("player.positionText", { time: formatTime(position), total: formatTime(duration) })}
-        min={0}
-        max={duration || 1}
-        step="any"
-        value={position}
-        style={style}
-        disabled={disabled}
-        onChange={({ currentTarget }) => change(currentTarget.valueAsNumber)}
-        onPointerDown={() => onScrub(true)}
-        onPointerUp={() => onScrub(false)}
-        onPointerCancel={() => onScrub(false)}
-        onBlur={() => onScrub(false)}
-      />
+      <div className="timeline-track" style={hover ? ({ "--hover": `${hover.at * 100}%` } as CSSProperties) : undefined}>
+        <input
+          type="range"
+          aria-label={t("player.position")}
+          aria-valuetext={t("player.positionText", { time: formatTime(position), total: formatTime(duration) })}
+          min={0}
+          max={duration || 1}
+          step="any"
+          value={position}
+          style={style}
+          disabled={disabled}
+          onChange={({ currentTarget }) => change(currentTarget.valueAsNumber)}
+          onPointerDown={event => { onScrub(true); point(event); }}
+          onPointerMove={point}
+          onPointerLeave={event => { if (event.pointerType === "mouse") setHover(undefined); }}
+          onPointerUp={event => { onScrub(false); if (event.pointerType !== "mouse") setHover(undefined); }}
+          onPointerCancel={() => { onScrub(false); setHover(undefined); }}
+          onBlur={() => { onScrub(false); setHover(undefined); }}
+        />
+        {hover && !disabled && <div className="timeline-hover" aria-hidden="true">{formatTime(hover.time)}</div>}
+      </div>
       <span aria-hidden="true">{formatTime(duration)}</span>
     </div>
   );

@@ -8,6 +8,7 @@ import { MessageText, mentionsName } from "./chat-text";
 import dynamic from "next/dynamic";
 import type { DeviceProfile } from "./device";
 import { useI18n } from "./i18n";
+import { listNames } from "./screen-layout";
 import { useListPresence, usePresence } from "./motion";
 import { useRoving } from "./roving";
 import { isCustomCode, type RoomCommand, type RoomMessage, type RoomSnapshot } from "./room-shared";
@@ -55,14 +56,14 @@ function PeopleList({ room, isHost, onMention }: { room: RoomSnapshot; isHost: b
   return (
     <ul className="people">
       {rows.map(({ item: member, key, leaving }) => (
-        <li key={key} data-leaving={leaving} inert={leaving}>
-          <span className="avatar" aria-hidden="true">{member.name.trim().charAt(0).toUpperCase()}</span>
+        <li key={key} data-leaving={leaving} inert={leaving} data-you={member.id === room.youId}>
+          <span className="avatar" data-host={member.id === room.hostId} aria-hidden="true">{member.name.trim().charAt(0).toUpperCase()}</span>
           <span className="person-name">{member.name}{member.id === room.youId ? ` ${t("people.you")}` : ""}</span>
           {member.health === "struggling" && (isHost || member.id === room.youId) && (
             <span className="struggle" title={t("people.strugglingHint")}>{t("people.struggling")}</span>
           )}
           {room.buffering?.includes(member.id) && <span className="buffering-tag" title={t("people.buffering")}>{t("people.buffering")}</span>}
-          <span className="member-role">{member.id === room.hostId ? t("people.host") : t("people.viewer")}</span>
+          <span className="member-role" data-role={member.id === room.hostId ? "host" : "viewer"}>{member.id === room.hostId ? t("people.host") : t("people.viewer")}</span>
           {member.id !== room.youId && (
             <button className="mention-person" type="button" onClick={() => onMention(member.name)} aria-label={t("people.mention", { name: member.name })}>@</button>
           )}
@@ -72,7 +73,7 @@ function PeopleList({ room, isHost, onMention }: { room: RoomSnapshot; isHost: b
   );
 }
 
-export function RoomPanel({ room, identityName, isHost, send, quality, onQuality, profile, replyRequest }: {
+export function RoomPanel({ room, identityName, isHost, send, quality, onQuality, profile, replyRequest, typingIds = [] }: {
   room: RoomSnapshot;
   identityName?: string;
   isHost: boolean;
@@ -82,8 +83,9 @@ export function RoomPanel({ room, identityName, isHost, send, quality, onQuality
   profile: DeviceProfile;
   /** Set when someone taps a chat bubble: open the chat with "@name " typed and the cursor in the message box. */
   replyRequest?: { name: string; n: number };
+  typingIds?: string[];
 }) {
-  const { t, tn } = useI18n();
+  const { t, tn, locale } = useI18n();
   countRender("panel");
   const defaultPassword = useDefaultPasswordNotice();
   const me = room.members.find(member => member.id === room.youId)?.name ?? identityName ?? "";
@@ -223,6 +225,12 @@ export function RoomPanel({ room, identityName, isHost, send, quality, onQuality
       if (!(reason instanceof DOMException && reason.name === "AbortError")) setCopyState("manual");
     }
   }
+  // "Copied" is a confirmation, not a new state: it goes back to the normal label after a moment, so a second copy says so again.
+  useEffect(() => {
+    if (copyState !== "copied" && !codeCopied) return;
+    const timer = setTimeout(() => { setCopyState(current => current === "copied" ? "idle" : current); setCodeCopied(false); }, 2500);
+    return () => clearTimeout(timer);
+  }, [copyState, codeCopied]);
   useEffect(() => {
     if (copyState === "manual") { inviteField.current?.focus(); inviteField.current?.select(); }
   }, [copyState, invite]);
@@ -279,6 +287,19 @@ export function RoomPanel({ room, identityName, isHost, send, quality, onQuality
             </button>
           )}
         </div>
+        {typingIds.length > 0 && (() => {
+          const typers = typingIds.map(id => people.get(id)).filter((n): n is string => !!n);
+          if (!typers.length) return null;
+          const label = typers.length === 1
+            ? t("chat.typing.one", { name: typers[0] })
+            : t("chat.typing.other", { names: listNames(typers, locale, (count: number) => t("list.others", { count })) });
+          return (
+            <div className="typing-bar" role="status" aria-live="polite">
+              <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
+              <span>{label}</span>
+            </div>
+          );
+        })()}
         <ChatComposer members={room.members} youId={room.youId} send={send} onSent={() => { follow.current = true; }} handle={composer} />
       </div>
 
@@ -291,10 +312,10 @@ export function RoomPanel({ room, identityName, isHost, send, quality, onQuality
               <div><small>{t("people.roomCode")}</small><strong>{room.id}</strong></div>
               <button className="btn" type="button" onClick={async () => {
                 try { await navigator.clipboard.writeText(room.id); setCodeCopied(true); } catch { /* The code is on screen to read out or type. */ }
-              }}>{codeCopied ? t("common.copied") : t("people.copyCode")}</button>
+              }} data-done={codeCopied}>{codeCopied ? `✓ ${t("common.copied")}` : t("people.copyCode")}</button>
             </div>
           )}
-          <button className="btn btn-primary btn-wide" type="button" onClick={share}>{copied ? t("people.linkCopied") : t("people.invite")}</button>
+          <button className="btn btn-primary btn-wide invite-button" type="button" onClick={share} data-done={copied}>{copied ? `✓ ${t("people.linkCopied")}` : t("people.invite")}</button>
           <span className="sr-only" role="status">{copied ? t("people.linkCopied") : ""}</span>
           {invite && <input ref={inviteField} className="invite-link" aria-label={t("people.inviteLabel")} readOnly value={invite} onFocus={event => event.currentTarget.select()} />}
           {copyState === "manual" && <p className="sheet-note" role="status">{t("people.copyManual")}</p>}

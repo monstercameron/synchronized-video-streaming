@@ -549,9 +549,16 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
           onSeeked={wake}
           onEmptied={() => { setDuration(0); setPlaying(false); }}
         >
-          {captions.map((caption, index) => (
-            <track key={caption.source} kind="subtitles" label={caption.label} srcLang={caption.language || undefined} src={caption.source} data-track={index} />
-          ))}
+          {nativeFullscreen && subs.index >= 0 && captions[subs.index] && (
+            <track
+              key={captions[subs.index].source}
+              kind="subtitles"
+              label={captions[subs.index].label}
+              srcLang={captions[subs.index].language || undefined}
+              src={captions[subs.index].source}
+              default
+            />
+          )}
         </video>
         {overlay}
         {leaveControl && <div className="player-leave">{leaveControl}</div>}
@@ -598,12 +605,12 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
                 : t("player.waitHost")}
           </p>
         )}
-      <PlayerTimeline videoRef={videoRef} duration={duration} lite={lite} disabled={!duration || !!error || (!!room && !room.isHost)} onSeek={seek} onScrub={setScrubbing} />
+      <PlayerTimeline videoRef={videoRef} duration={duration} lite={lite} disabled={!duration || !!error || (!!room && !room.isHost)} locked={!!room && !room.isHost && !!duration} onSeek={seek} onScrub={setScrubbing} />
         {room && (
           // Full screen and a sideways phone hide the room panel, which is where the reactions and the message box live. This strip
           // brings them over the picture (it is hidden in the normal layout, and fades with the other controls).
           <div className="live-dock" role="toolbar" aria-label={t("chat.reactions")} ref={rovingRef}>
-            {REACTIONS.map(emoji => (
+            {REACTIONS.slice(0, 10).map(emoji => (
               <button key={emoji} type="button" onClick={() => void room.send({ type: "react", emoji }).catch(() => {})} aria-label={t("chat.react", { emoji })}>{emoji}</button>
             ))}
             {onChat && <button className="live-chat" type="button" onClick={() => onChat()} aria-label={t("chat.write")}>💬</button>}
@@ -619,7 +626,7 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
           </button>
           {room && (
             <button
-              className="player-button" type="button" onClick={held ? rejoin : holdLocal} disabled={!held && !roomRunning}
+              className="player-button player-hold" type="button" onClick={held ? rejoin : holdLocal} disabled={!held && !roomRunning}
               aria-pressed={held} title={held ? t("player.rejoinTitle") : t("player.holdTitle")}
             >
               <PlayerIcon key={held ? "playMe" : "pauseMe"} name={held ? "playMe" : "pauseMe"} />
@@ -642,7 +649,7 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
             <PlayerIcon name="captions" />
             <span>{subs.index >= 0 && captions.length > 1 ? subs.label : t("player.subtitles")}</span>
           </button>
-          <button className="player-button" type="button" onClick={() => { sound.prepare(); sound.toggleMute(); }} aria-pressed={sound.muted}>
+          <button className="player-button player-mute" type="button" onClick={() => { sound.prepare(); sound.toggleMute(); }} aria-pressed={sound.muted}>
             <PlayerIcon key={sound.muted ? "muted" : "volume"} name={sound.muted ? "muted" : "volume"} />
             <span>{soundLabel}</span>
           </button>

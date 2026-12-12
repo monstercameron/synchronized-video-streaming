@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { captionLabel, commonLanguages as subtitleLanguages } from "./i18n/caption-label";
 import { formatNumber } from "./i18n/format";
 import { ConfirmButton } from "./confirm-button";
@@ -165,6 +165,9 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
   const [admin, setAdmin] = useState(false);
   // A video the host tapped Delete on once. A second tap within a few seconds confirms.
   const [confirming, setConfirming] = useState<string>();
+  const [ytUrl, setYtUrl] = useState("");
+  const [ytLoading, setYtLoading] = useState(false);
+  const [ytError, setYtError] = useState<Problem>();
   const picker = useRef<HTMLInputElement>(null);
   const uploadCount = useRef(0);
   const refreshNumber = useRef(0);
@@ -197,6 +200,22 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
     if (!isHost) return;
     return watchSiteAccess(() => void refresh(false));
   }, [isHost, refresh]);
+
+  async function loadYouTube(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const raw = ytUrl.trim();
+    if (!raw || ytLoading) return;
+    setYtLoading(true);
+    setYtError(undefined);
+    try {
+      await send({ type: "loadYouTube", url: raw });
+      setYtUrl("");
+    } catch (reason) {
+      setYtError(problemOf(reason, "err.youtube.invalid"));
+    } finally {
+      setYtLoading(false);
+    }
+  }
 
   async function choose(item: LibraryItem) {
     if (pending || item.id === room.media?.id) return;
@@ -269,6 +288,38 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
         </p>
       )}
 
+      {/* Watch any YouTube video in sync: paste a link or 11-character ID. */}
+      <form className="yt-loader" onSubmit={loadYouTube}>
+        <label className="yt-loader-label" htmlFor="yt-url-input">{t("yt.label")}</label>
+        <div className="yt-loader-row">
+          <input
+            id="yt-url-input"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={t("yt.placeholder")}
+            value={ytUrl}
+            onChange={event => { setYtUrl(event.target.value); setYtError(undefined); }}
+            disabled={ytLoading}
+          />
+          <button className="btn btn-primary" type="submit" disabled={ytLoading || !ytUrl.trim()}>
+            {ytLoading ? t("yt.loading") : t("yt.load")}
+          </button>
+        </div>
+        {ytError && <p className="room-error" role="alert">{say(ytError)}</p>}
+      </form>
+
+      {room.media?.kind === "youtube" && (
+        <div className="video-item" data-current="true" data-compat="universal">
+          <span className="video-title"><span className="video-name">{room.media.title}</span><small>{t("lib.nowPlaying")}</small></span>
+          <span className="video-badges">
+            <span className="compat" data-compat="universal">{t("yt.badge")}</span>
+            {room.media.duration > 0 && <span>{formatDuration(room.media.duration)}</span>}
+          </span>
+        </div>
+      )}
+
       {/* The videos first: choosing one is what this tab is for. The settings that go with it are folded away below. */}
       <div className="library-actions">
         {admin && <button className="btn btn-primary" type="button" onClick={() => picker.current?.click()}>{t("lib.upload")}</button>}
@@ -282,7 +333,10 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
 
       {uploadRows.map(({ item: upload, key, leaving }) => (
         <div className="upload" key={key} data-error={!!upload.error} data-leaving={leaving} inert={leaving}>
-          <span>{upload.name}</span>
+          <div className="upload-head">
+            <span>{upload.name}</span>
+            {!upload.error && <b aria-hidden="true">{upload.percent}%</b>}
+          </div>
           {upload.error ? <em role="alert">{say(upload.error)}</em> : (
             // A bar that grows with a transform (not its width), so the browser can animate it without re-laying-out the page.
             <div className="upload-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={upload.percent} aria-label={t("lib.uploading", { name: upload.name })}>
@@ -312,12 +366,12 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
           return (
             <li key={item.id}>
               <button type="button" className="video-item" data-current={current} data-compat={item.compat} onClick={() => void choose(item)} disabled={!!pending}>
-                <span className="video-title">{item.title}{current && <small>{t("lib.nowPlaying")}</small>}</span>
-                <span className="video-meta">
-                  {[formatDuration(item.duration), resolutionLabel(item.height), item.vcodec.toUpperCase(), size(item.size)].filter(Boolean).join(" · ")}
+                <span className="video-title"><span className="video-name">{item.title}</span>{current && <small>{t("lib.nowPlaying")}</small>}</span>
+                <span className="video-badges">
+                  <span className="compat" data-compat={item.compat} title={notesText(item)}>{t(`compat.${item.compat}` as const)}</span>
+                  {[formatDuration(item.duration), resolutionLabel(item.height), item.vcodec.toUpperCase(), size(item.size)].filter(Boolean).map(fact => <span key={fact}>{fact}</span>)}
                 </span>
                 {extra && <span className="video-meta">{extra}</span>}
-                <span className="compat" data-compat={item.compat} title={notesText(item)}>{t(`compat.${item.compat}` as const)}</span>
                 {(item.compat !== "universal" || !item.faststart) && <span className="video-note">{notesText(item)}</span>}
               </button>
               {/* The video that is playing cannot be deleted, and its "Now playing" tag already says it: no disabled button. */}
@@ -340,6 +394,10 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
 
       {storage && (
         <div className="storage" role="group" aria-label={t("storage.group")}>
+          <div className="storage-head">
+            <span>{t("storage.group")}</span>
+            <b>{Math.min(100, Math.round(((storage.used + storage.pending) / Math.max(1, storage.quota)) * 100))}%</b>
+          </div>
           <div className="storage-bar" role="img" aria-label={t("storage.bar", { used: size(storage.used), quota: size(storage.quota) })}>
             <i style={{ transform: `scaleX(${Math.min(100, Math.round(((storage.used + storage.pending) / Math.max(1, storage.quota)) * 100)) / 100})` }} data-full={storage.free < storage.quota * 0.05} />
           </div>
@@ -352,8 +410,8 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
       )}
 
       <QualityControl {...{ quality, onQuality, profile }} media={room.media} />
-      {room.media && admin && <AddSubtitles roomId={room.id} media={room.media} />}
-      {room.media && <DescribeVideo roomId={room.id} media={room.media} admin={admin} />}
+      {room.media && room.media.kind !== "youtube" && admin && <AddSubtitles roomId={room.id} media={room.media} />}
+      {room.media && room.media.kind !== "youtube" && <DescribeVideo roomId={room.id} media={room.media} admin={admin} />}
     </div>
   );
 }
@@ -364,8 +422,10 @@ function CurrentVideo({ media, quality, onQuality, profile }: { media: MediaInfo
     <div className="pane pane-scroll" id="pane-video" role="tabpanel" aria-labelledby="tab-video">
       {media ? (
         <div className="video-item" data-current="true" data-compat={media.compat}>
-          <span className="video-title">{media.title}<small>{t("lib.nowPlaying")}</small></span>
-          <span className="video-meta">{[formatDuration(media.duration), resolutionLabel(media.height)].filter(Boolean).join(" · ")}</span>
+          <span className="video-title"><span className="video-name">{media.title}</span><small>{t("lib.nowPlaying")}</small></span>
+          <span className="video-badges">
+            {[formatDuration(media.duration), resolutionLabel(media.height)].filter(Boolean).map(fact => <span key={fact}>{fact}</span>)}
+          </span>
         </div>
       ) : <p className="sheet-note">{t("stage.waitingHost")}</p>}
       <p className="sheet-note">{t("lib.hostNote")}</p>

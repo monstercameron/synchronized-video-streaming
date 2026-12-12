@@ -244,58 +244,72 @@ async function scan(): Promise<ScanResult> {
   const result: ScanResult = { total: 0, added: 0, removed: 0, errors: [] };
   const seen = new Set<string>();
   const changed: string[] = [];
+  let toolMissing = false;
 
-  for (const item of found) {
-    const id = createHash("sha1").update(item.relative).digest("base64url").slice(0, 16);
-    try {
-      const info = await stat(item.absolute);
-      const sig = `${info.size}-${Math.round(info.mtimeMs)}`;
-      const folder = item.kind === "hls" ? dirname(item.absolute) : dirname(item.absolute);
-      const stem = item.kind === "file" ? basename(item.absolute, extname(item.absolute)) : null;
-      const sibling = item.kind === "hls" ? await readdir(folder) : item.names;
-      const { captions, poster } = sidecars(sibling, item.kind === "hls" ? item.dir : item.dir, stem, item.kind === "hls");
-      seen.add(id);
-      for (const caption of captions) {
-        const captionInfo = await stat(join(root, caption.file)).catch(() => undefined);
-        caption.sig = captionInfo ? `${captionInfo.size}-${Math.round(captionInfo.mtimeMs)}` : "";
+  const upsert = db.prepare(`
+    INSERT INTO media (id, rel_path, kind, title, duration, width, height, container, vcodec, acodec, size, bitrate, compat, note, faststart, sig, captions, poster, added_at, last_watched_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET rel_path = excluded.rel_path, kind = excluded.kind, title = excluded.title, duration = excluded.duration,
+      width = excluded.width, height = excluded.height, container = excluded.container, vcodec = excluded.vcodec, acodec = excluded.acodec,
+      size = excluded.size, bitrate = excluded.bitrate, compat = excluded.compat, note = excluded.note, faststart = excluded.faststart,
+      sig = excluded.sig, captions = excluded.captions, poster = excluded.poster
+  `);
+
+  const concurrency = Math.min(4, Math.max(1, found.length));
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < found.length && !toolMissing) {
+      const item = found[cursor++];
+      const id = createHash("sha1").update(item.relative).digest("base64url").slice(0, 16);
+      try {
+        const info = await stat(item.absolute);
+        const sig = `${info.size}-${Math.round(info.mtimeMs)}`;
+        const folder = dirname(item.absolute);
+        const stem = item.kind === "file" ? basename(item.absolute, extname(item.absolute)) : null;
+        const sibling = item.kind === "hls" ? await readdir(folder) : item.names;
+        const { captions, poster } = sidecars(sibling, item.dir, stem, item.kind === "hls");
+        seen.add(id);
+        await Promise.all(captions.map(async caption => {
+          const captionInfo = await stat(join(root, caption.file)).catch(() => undefined);
+          caption.sig = captionInfo ? `${captionInfo.size}-${Math.round(captionInfo.mtimeMs)}` : "";
+        }));
+        const sidecarSig = `v${scanVersion}|${sig}|${captions.map(caption => `${caption.file}:${caption.sig}`).join(",")}|${poster ?? ""}`;
+        if (existing.get(id) === sidecarSig) { result.total++; continue; }
+        if (existing.has(id)) changed.push(id);
+
+        const extension = extname(item.absolute).toLowerCase();
+        const probed = await probe(item.absolute, item.kind === "hls");
+        const verdict = rate(item.kind, extension, probed);
+        const faststart = item.kind === "file" && [".mp4", ".m4v", ".mov"].includes(extension) ? await hasFaststart(item.absolute) : true;
+        const heavy = item.kind === "file" && (probed.height > 1080 || probed.bitrate > 12e6);
+        const notes: NoteCode[] = [...verdict.notes, ...(heavy ? [{ key: "note.heavy" as MessageKey }] : []), ...(faststart ? [] : [{ key: "note.faststart" as MessageKey }])];
+        const note = JSON.stringify(notes);
+        const title = (item.kind === "hls" ? basename(item.dir) : stem!).replace(/[_]+/g, " ").trim();
+        const size = item.kind === "hls" ? await directorySize(folder) : info.size;
+        const initialStamp = Math.round(info.mtimeMs) || Date.now();
+
+        upsert.run(id, item.relative, item.kind, title, probed.duration, probed.width, probed.height, probed.container, probed.vcodec, probed.acodec,
+          size, probed.bitrate, verdict.compat, note, Number(faststart), sidecarSig, JSON.stringify(captions), poster, initialStamp, initialStamp);
+        if (!existing.has(id)) result.added++;
+        result.total++;
+      } catch (error) {
+        const code: MessageKey = error instanceof Problem ? error.code : "scan.generic";
+        result.errors.push({ file: item.relative, message: translate("en", code), code });
+        if (error instanceof ToolMissing) { toolMissing = true; break; }
       }
-      const sidecarSig = `v${scanVersion}|${sig}|${captions.map(caption => `${caption.file}:${caption.sig}`).join(",")}|${poster ?? ""}`;
-      if (existing.get(id) === sidecarSig) { result.total++; continue; }
-      if (existing.has(id)) changed.push(id);
-
-      const extension = extname(item.absolute).toLowerCase();
-      const probed = await probe(item.absolute, item.kind === "hls");
-      const verdict = rate(item.kind, extension, probed);
-      const faststart = item.kind === "file" && [".mp4", ".m4v", ".mov"].includes(extension) ? await hasFaststart(item.absolute) : true;
-      const heavy = item.kind === "file" && (probed.height > 1080 || probed.bitrate > 12e6);
-      const notes: NoteCode[] = [...verdict.notes, ...(heavy ? [{ key: "note.heavy" as MessageKey }] : []), ...(faststart ? [] : [{ key: "note.faststart" as MessageKey }])];
-      const note = JSON.stringify(notes);
-      const title = (item.kind === "hls" ? basename(item.dir) : stem!).replace(/[_]+/g, " ").trim();
-      const size = item.kind === "hls" ? await directorySize(folder) : info.size;
-
-      db.prepare(`
-        INSERT INTO media (id, rel_path, kind, title, duration, width, height, container, vcodec, acodec, size, bitrate, compat, note, faststart, sig, captions, poster)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET rel_path = excluded.rel_path, kind = excluded.kind, title = excluded.title, duration = excluded.duration,
-          width = excluded.width, height = excluded.height, container = excluded.container, vcodec = excluded.vcodec, acodec = excluded.acodec,
-          size = excluded.size, bitrate = excluded.bitrate, compat = excluded.compat, note = excluded.note, faststart = excluded.faststart,
-          sig = excluded.sig, captions = excluded.captions, poster = excluded.poster
-      `).run(id, item.relative, item.kind, title, probed.duration, probed.width, probed.height, probed.container, probed.vcodec, probed.acodec,
-        size, probed.bitrate, verdict.compat, note, Number(faststart), sidecarSig, JSON.stringify(captions), poster);
-      if (!existing.has(id)) result.added++;
-      result.total++;
-    } catch (error) {
-      const code: MessageKey = error instanceof Problem ? error.code : "scan.generic";
-      result.errors.push({ file: item.relative, message: translate("en", code), code });
-      if (error instanceof ToolMissing) break;
     }
   }
 
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
   for (const id of existing.keys()) {
     if (seen.has(id)) continue;
+    db.prepare("DELETE FROM room_progress WHERE media_id = ?").run(id);
     db.prepare("DELETE FROM media WHERE id = ?").run(id);
     result.removed++;
   }
+  captionCache.clear();
   invalidateMedia();
   reassignMissingMedia();
   // Rooms showing a video whose subtitles (or file) changed need to tell their viewers.
@@ -341,21 +355,33 @@ export async function resolveMediaFile(media: MediaRecord, parts: string[]) {
   return undefined;
 }
 
-/** Subtitle text as WebVTT. SRT files are converted on the fly. */
+/** Subtitle text as WebVTT. SRT files are converted on the fly and cached in memory across viewers. */
+const captionCache = new Map<string, string>();
+
 export async function readCaptions(media: MediaRecord, index: number) {
   const caption = media.captions[index];
   if (!caption) return undefined;
+  const cacheKey = `${media.id}|${caption.file}|${caption.sig ?? ""}`;
+  const cached = captionCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const target = await resolveCaptionFile(caption.file);
   if (!target) return undefined;
   let text = (await readFile(target.file, "utf8")).replace(/^﻿/, "").replace(/\r\n?/g, "\n");
   if (target.extension === ".srt" || !text.startsWith("WEBVTT")) {
     text = "WEBVTT\n\n" + text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
   }
+  if (captionCache.size >= 64) {
+    const oldest = captionCache.keys().next().value;
+    if (oldest !== undefined) captionCache.delete(oldest);
+  }
+  captionCache.set(cacheKey, text);
   return text;
 }
 
 async function resolveCaptionFile(relative: string) {
-  const root = await realpath(mediaRoot());
+  const configured = mediaRoot();
+  let root = realRoots.get(configured);
+  if (!root) { root = await realpath(configured); realRoots.set(configured, root); }
   const file = await realpath(resolve(root, relative)).catch(() => undefined);
   if (!file || !file.startsWith(root + sep)) return undefined;
   const extension = extname(file).toLowerCase();

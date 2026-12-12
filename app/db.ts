@@ -31,6 +31,8 @@ export function database() {
       -- disk flush after every chat message and playback command.
       PRAGMA synchronous = NORMAL;
       PRAGMA journal_size_limit = 8388608;
+      PRAGMA cache_size = -16000;
+      PRAGMA temp_store = MEMORY;
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 2500;
       CREATE TABLE IF NOT EXISTS rooms (
@@ -61,7 +63,23 @@ export function database() {
       CREATE TABLE IF NOT EXISTS media_meta (
         media_id TEXT PRIMARY KEY, data TEXT NOT NULL, fetched_at INTEGER NOT NULL, model TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS room_progress (
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        position REAL NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (room_id, media_id)
+      );
+      CREATE INDEX IF NOT EXISTS room_progress_media ON room_progress(media_id);
+      CREATE TABLE IF NOT EXISTS youtube_videos (
+        id TEXT PRIMARY KEY,
+        youtube_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        duration REAL NOT NULL DEFAULT 0,
+        added_at INTEGER NOT NULL
+      );
     `);
+    const now = Date.now();
     const columns = db.prepare("PRAGMA table_info(rooms)").all() as { name: string }[];
     if (!columns.some(column => column.name === "media_id")) db.exec("ALTER TABLE rooms ADD COLUMN media_id TEXT");
     if (!columns.some(column => column.name === "owner_session_hash")) {
@@ -74,8 +92,53 @@ export function database() {
         COMMIT;
       `);
     }
+    if (!columns.some(column => column.name === "last_active_at")) {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE rooms ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0;
+        UPDATE rooms SET last_active_at = CASE WHEN anchor_at > 0 THEN anchor_at ELSE ${now} END;
+        COMMIT;
+      `);
+    }
+    const mediaColumns = db.prepare("PRAGMA table_info(media)").all() as { name: string }[];
+    if (!mediaColumns.some(column => column.name === "added_at")) {
+      db.exec(`ALTER TABLE media ADD COLUMN added_at INTEGER NOT NULL DEFAULT ${now}`);
+    }
+    if (!mediaColumns.some(column => column.name === "last_watched_at")) {
+      db.exec(`ALTER TABLE media ADD COLUMN last_watched_at INTEGER NOT NULL DEFAULT ${now}`);
+    }
     db.exec("CREATE INDEX IF NOT EXISTS rooms_owner ON rooms(owner_session_hash)");
-    db.prepare("UPDATE rooms SET playing = 0, revision = revision + 1 WHERE playing = 1").run();
+    // On restart, preserve where playing rooms had reached instead of rewinding them to the previous play anchor.
+    const playingRooms = db.prepare(`
+      SELECT r.id, r.media_id AS mediaId, r.position, r.anchor_at AS anchorAt, COALESCE(m.duration, y.duration) AS duration
+      FROM rooms r
+      LEFT JOIN media m ON m.id = r.media_id
+      LEFT JOIN youtube_videos y ON y.id = r.media_id
+      WHERE r.playing = 1
+    `).all() as { id: string; mediaId: string | null; position: number; anchorAt: number; duration: number | null }[];
+    if (playingRooms.length) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const updateRoom = db.prepare("UPDATE rooms SET playing = 0, position = ?, anchor_at = ?, revision = revision + 1 WHERE id = ?");
+        const saveBookmark = db.prepare(`
+          INSERT INTO room_progress (room_id, media_id, position, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(room_id, media_id) DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at
+        `);
+        for (const room of playingRooms) {
+          const elapsed = Math.max(0, now - room.anchorAt) / 1000;
+          const raw = room.position + elapsed;
+          const duration = room.duration && room.duration > 0 ? room.duration : undefined;
+          const clamped = duration !== undefined ? Math.min(duration, raw) : raw;
+          const position = duration !== undefined && clamped >= Math.max(0, duration - 5) ? 0 : clamped;
+          updateRoom.run(position, now, room.id);
+          if (room.mediaId && position >= 1) saveBookmark.run(room.id, room.mediaId, position, now);
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
   } catch (error) {
     db.close();
     throw error;

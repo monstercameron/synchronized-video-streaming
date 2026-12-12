@@ -13,7 +13,10 @@ const frames = new WeakMap<RoomEvent, Uint8Array>();
 function eventFrame(event: RoomEvent) {
   let bytes = frames.get(event);
   if (!bytes) {
-    bytes = event.type === "chat" ? frame("chat", event.message) : event.type === "reaction" ? frame("reaction", event.reaction) : new Uint8Array();
+    bytes = event.type === "chat" ? frame("chat", event.message)
+      : event.type === "reaction" ? frame("reaction", event.reaction)
+      : event.type === "typing" ? frame("typing", { memberId: event.memberId, on: event.on, at: event.at })
+      : new Uint8Array();
     frames.set(event, bytes);
   }
   return bytes;

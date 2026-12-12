@@ -5,12 +5,22 @@ import { ConfirmButton } from "./confirm-button";
 import { OwnedRooms } from "./room-exit";
 import { Failure, LanguageSwitch, problemOf, useI18n, type Problem } from "./i18n";
 import type { ApiError } from "./i18n/core";
+import { formatDuration, formatSize } from "./media-format";
+import type { MediaRetentionSummary } from "./media-retention";
 import { useListPresence } from "./motion";
 import { isCustomCode } from "./room-shared";
 import { checkRoomEntry, notifySiteAccessChanged, watchSiteAccess } from "./site-access-client";
 import type { AdminRoom } from "./room-store";
 
-type AdminState = { open: boolean; lockEnabled: boolean; defaultPassword: boolean; rooms: AdminRoom[] };
+type AdminState = {
+  open: boolean;
+  lockEnabled: boolean;
+  defaultPassword: boolean;
+  rooms: AdminRoom[];
+  roomRetention?: { emptyHours: number; idleHours: number };
+  mediaRetention?: MediaRetentionSummary;
+  storage?: { used: number; quota: number; pending: number; free: number };
+};
 const noRooms: AdminRoom[] = [];
 
 /** Up to this many rooms are shown open on the management page; with more, each one is folded to a summary line. */
@@ -174,7 +184,7 @@ export function PasswordGate({ mode, room }: { mode: "lock" | "admin"; room?: st
 
 /** Rooms, people and the lock, for the signed-in admin. It refreshes by itself every few seconds. */
 export function AdminPanel() {
-  const { t, tn, say } = useI18n();
+  const { t, tn, say, locale } = useI18n();
   const [state, setState] = useState<AdminState>();
   const [error, setError] = useState<Problem>();
   // A button tapped once asks for a second tap within a few seconds before it does anything that cannot be undone.
@@ -309,11 +319,39 @@ export function AdminPanel() {
 
       <section className="admin-card" aria-labelledby="admin-rooms">
         <h2 id="admin-rooms">{t("admin.rooms")}</h2>
+        {state?.roomRetention && (
+          <div className="admin-retention-row admin-retention-box">
+            <label className="admin-retention-label" htmlFor="room-idle-select">{t("admin.retention.roomsLabel")}</label>
+            <select
+              id="room-idle-select" className="set-select" disabled={busy}
+              value={String(state.roomRetention.idleHours)}
+              onChange={event => void act("retention:rooms", { type: "setRetention", idleHours: Number(event.target.value) }, false)}
+            >
+              <option value="0">{t("admin.retention.off")}</option>
+              <option value="24">{t("admin.retention.hours", { hours: 24 })}</option>
+              <option value="72">{t("admin.retention.hours", { hours: 72 })}</option>
+              <option value="168">{t("admin.retention.days", { days: 7 })}</option>
+            </select>
+            {state.rooms.some(room => room.stale || room.empty) && (
+              <ConfirmButton
+                confirming={confirming === "pruneRooms"} disabled={busy}
+                label={t("admin.pruneRooms")} sureLabel={t("admin.pruneRoomsSure")}
+                aria={t("admin.pruneRooms")} sureAria={t("admin.pruneRoomsConfirm")}
+                onClick={() => void act("pruneRooms", { type: "pruneRooms" }, true)}
+              />
+            )}
+          </div>
+        )}
         {state && state.rooms.length === 0 && <p className="sheet-note">{t("admin.rooms.none")}</p>}
         {roomRows.map(({ item: room, key, leaving }) => {
           const label = room.custom ? room.id : `${room.id.slice(0, 6)}…`;
           // A few rooms are shown open. With many, each is a one-line summary that opens to its people.
           const open = expanded[room.id] ?? (state?.rooms.length ?? 0) <= foldAfter;
+          const playbackLabel = room.playing
+            ? t("admin.room.playing")
+            : room.position >= 1
+              ? t("admin.room.pausedAt", { time: formatDuration(room.position) })
+              : t("admin.room.paused");
           return (
             <article className="admin-room" key={key} data-leaving={leaving} inert={leaving}>
               <div className="admin-room-head">
@@ -322,9 +360,13 @@ export function AdminPanel() {
                   onClick={() => setExpanded(current => ({ ...current, [room.id]: !open }))}
                 >
                   <strong>{room.custom ? t("admin.room.code", { id: room.id }) : t("admin.room.private", { id: room.id.slice(0, 6) })}</strong>
-                  <span>
-                    {tn("admin.people", room.members.length)} · {room.playing ? t("admin.room.playing") : t("admin.room.paused")} · {room.video ? t("admin.room.video", { title: room.video }) : t("admin.room.noVideo")}
+                  <span className="admin-room-pills">
+                    <small className="admin-pill">{tn("admin.people", room.members.length)}</small>
+                    <small className="admin-pill" data-tone={room.playing ? "good" : "paused"}>{playbackLabel}</small>
+                    {room.stale ? <small className="admin-pill" data-tone="warn">{t("admin.room.stale")}</small>
+                      : room.empty ? <small className="admin-pill" data-tone="warn">{t("admin.room.empty")}</small> : null}
                   </span>
+                  <span className="admin-room-video">{room.video ? t("admin.room.video", { title: room.video }) : t("admin.room.noVideo")}</span>
                 </button>
                 <ConfirmButton
                   confirming={confirming === `close:${room.id}`} disabled={busy}
@@ -343,6 +385,71 @@ export function AdminPanel() {
 
       <section className="admin-card" aria-labelledby="admin-videos">
         <h2 id="admin-videos">{t("admin.videos")}</h2>
+        {state?.storage && (() => {
+          const share = Math.min(100, Math.round(((state.storage.used + state.storage.pending) / Math.max(1, state.storage.quota)) * 100));
+          return (
+            <div className="storage admin-storage">
+              <div className="storage-head">
+                <span>{t("storage.group")}</span>
+                <b>{share}%</b>
+              </div>
+              <div className="storage-bar" aria-hidden="true">
+                <i style={{ transform: `scaleX(${share / 100})` }} data-full={state.storage.free < state.storage.quota * 0.05} />
+              </div>
+              <p role="status">
+                {t("admin.retention.storage", {
+                  used: formatSize(state.storage.used, locale),
+                  quota: formatSize(state.storage.quota, locale),
+                  free: formatSize(state.storage.free, locale),
+                })}
+              </p>
+            </div>
+          );
+        })()}
+        {state?.mediaRetention && (
+          <div className="admin-retention admin-retention-box">
+            <div className="admin-retention-row">
+              <label className="admin-retention-label" htmlFor="media-stale-select">{t("admin.retention.videosLabel")}</label>
+              <select
+                id="media-stale-select" className="set-select" disabled={busy}
+                value={String(state.mediaRetention.staleDays)}
+                onChange={event => void act("retention:mediaDays", { type: "setRetention", staleDays: Number(event.target.value) }, false)}
+              >
+                <option value="0">{t("admin.retention.off")}</option>
+                <option value="7">{t("admin.retention.days", { days: 7 })}</option>
+                <option value="14">{t("admin.retention.days", { days: 14 })}</option>
+                <option value="30">{t("admin.retention.days", { days: 30 })}</option>
+                <option value="60">{t("admin.retention.days", { days: 60 })}</option>
+              </select>
+            </div>
+            {state.mediaRetention.staleDays > 0 && (
+              <label className="admin-retention-check">
+                <input
+                  type="checkbox" disabled={busy}
+                  checked={state.mediaRetention.autoDelete}
+                  onChange={event => void act("retention:mediaAuto", { type: "setRetention", autoDelete: event.target.checked }, false)}
+                />
+                <span>{t("admin.retention.autoDelete")}</span>
+              </label>
+            )}
+            <div className="admin-room-actions">
+              <p className="sheet-note" role="status">
+                {state.mediaRetention.staleCount > 0
+                  ? tn("admin.retention.staleCount", state.mediaRetention.staleCount, { size: formatSize(state.mediaRetention.reclaimableBytes, locale) })
+                  : t("admin.retention.staleNone")}
+              </p>
+              {state.mediaRetention.staleCount > 0 && (
+                <ConfirmButton
+                  confirming={confirming === "pruneMedia"} disabled={busy}
+                  label={t("admin.retention.pruneNow")} sureLabel={t("admin.retention.pruneSure")}
+                  aria={t("admin.retention.pruneNow")}
+                  sureAria={t("admin.retention.pruneConfirm", { count: state.mediaRetention.staleCount, size: formatSize(state.mediaRetention.reclaimableBytes, locale) })}
+                  onClick={() => void act("pruneMedia", { type: "pruneMedia" }, true)}
+                />
+              )}
+            </div>
+          </div>
+        )}
         <p className="sheet-note">{t("admin.videosNote")}</p>
         <ol className="admin-steps">
           <li>{t("admin.videos.step1")}</li>
@@ -356,7 +463,7 @@ export function AdminPanel() {
   );
 }
 
-/** The people in one room, each with a remove button. Someone who was removed fades out where they were. */
+/** The people in one room, each with host-transfer and remove buttons. Someone who was removed fades out where they were. */
 function AdminPeople({ room, confirming, busy, act }: {
   room: AdminRoom;
   confirming?: string;
@@ -372,15 +479,26 @@ function AdminPeople({ room, confirming, busy, act }: {
           <i className="admin-dot" aria-hidden="true" />
           <span className="admin-name" title={member.name}>{member.name}</span>
           <span className="admin-chips">
-            {member.host && <small>{t("admin.person.host")}</small>}
+            {member.host && <small data-host="true">{t("admin.person.host")}</small>}
             <small>{member.online ? t("admin.person.online") : t("admin.person.away")}</small>
           </span>
-          <ConfirmButton
-            confirming={confirming === `kick:${member.id}`} disabled={busy}
-            label={t("admin.kick")} sureLabel={t("confirm.sure")}
-            aria={t("admin.kickAria", { name: member.name })} sureAria={t("admin.kickConfirm", { name: member.name })}
-            onClick={() => void act(`kick:${member.id}`, { type: "kick", roomId: room.id, memberId: member.id }, true)}
-          />
+          <span className="admin-person-actions">
+            {!member.host && (
+              <button
+                className="btn admin-make-host" type="button" disabled={busy}
+                aria-label={t("admin.makeHostAria", { name: member.name })}
+                onClick={() => void act(`host:${member.id}`, { type: "transferHost", roomId: room.id, memberId: member.id }, false)}
+              >
+                {t("admin.makeHost")}
+              </button>
+            )}
+            <ConfirmButton
+              confirming={confirming === `kick:${member.id}`} disabled={busy}
+              label={t("admin.kick")} sureLabel={t("confirm.sure")}
+              aria={t("admin.kickAria", { name: member.name })} sureAria={t("admin.kickConfirm", { name: member.name })}
+              onClick={() => void act(`kick:${member.id}`, { type: "kick", roomId: room.id, memberId: member.id }, true)}
+            />
+          </span>
         </li>
       ))}
     </ul>
