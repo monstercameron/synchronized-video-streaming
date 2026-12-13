@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
@@ -22,6 +22,26 @@ const allowed = [...videoExtensions, ...subtitleExtensions, ...imageExtensions];
 function cleanName(raw: string) {
   const name = basename(raw.replace(/\\/g, "/")).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^[.\s]+|[\s.]+$/g, "").slice(0, 180);
   return name;
+}
+
+/**
+ * Derive a clean track tag from an uploaded subtitle filename when no explicit language code was provided.
+ * Recognizes standard dot-separated language/variant suffixes (e.g. ".en.vtt", ".en-sdh.vtt", ".es-419.vtt",
+ * ".pt-BR-sdh.vtt") and falls back to the cleaned filename stem so arbitrary .vtt files never collide or vanish.
+ */
+function inferSubtitleTag(fileName: string, videoStem?: string) {
+  const stem = fileName.slice(0, fileName.length - extname(fileName).length).trim();
+  const sanitize = (raw: string) => raw.replace(/[<>:"/\\|?*\u0000-\u001f.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  if (videoStem && stem.toLowerCase().startsWith(`${videoStem.toLowerCase()}.`)) {
+    const rest = sanitize(stem.slice(videoStem.length + 1));
+    if (rest) return rest;
+  }
+  const dot = stem.lastIndexOf(".");
+  if (dot > 0) {
+    const tail = stem.slice(dot + 1).trim();
+    if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(tail)) return tail;
+  }
+  return sanitize(stem) || "subtitles";
 }
 
 async function freeName(dir: string, name: string) {
@@ -91,7 +111,9 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     }
 
     // Subtitles for a specific video: the file is stored under the name the library looks for, which is
-    // "<video name>.<language>.srt" next to a single file, or "<language>.srt" inside an adaptive folder.
+    // "<video name>.<tag>.vtt" next to a single file, or "<tag>.vtt" inside an adaptive folder.
+    // `lang` is optional: when omitted, the track tag is inferred directly from the uploaded filename so
+    // the host can drop N .vtt/.srt files at once without picking a language code for each one.
     const forMedia = request.nextUrl.searchParams.get("media");
     let subtitleTarget: { relative: string; others: string[] } | undefined;
     if (forMedia) {
@@ -99,13 +121,17 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       if (!media) throw new RoomError(404, "err.media.notInLibrary");
       const extension = extname(name).toLowerCase();
       if (!subtitleExtensions.includes(extension)) throw new RoomError(415, "err.subs.type");
-      const lang = request.nextUrl.searchParams.get("lang") ?? "";
-      if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(lang)) throw new RoomError(400, "err.subs.lang");
+      const explicitLang = (request.nextUrl.searchParams.get("lang") ?? "").trim();
+      if (explicitLang && !/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(explicitLang)) {
+        throw new RoomError(400, "err.subs.lang");
+      }
       const folder = dirname(media.relPath) === "." ? "" : dirname(media.relPath);
-      const base = media.kind === "file" ? `${basename(media.relPath, extname(media.relPath))}.${lang}` : lang;
+      const videoStem = media.kind === "file" ? basename(media.relPath, extname(media.relPath)) : undefined;
+      const tag = explicitLang || inferSubtitleTag(name, videoStem);
+      const base = media.kind === "file" ? `${videoStem}.${tag}` : tag;
       subtitleTarget = {
         relative: join(folder, base + extension),
-        // A second file for the same language (say .vtt next to .srt) would show up as a duplicate track.
+        // A second file for the same track tag (say .vtt next to .srt) would show up as a duplicate track.
         others: subtitleExtensions.filter(other => other !== extension).map(other => join(folder, base + other)),
       };
       const declared = Number(request.headers.get("content-length"));
@@ -163,5 +189,33 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return roomResponse(error instanceof TooLarge ? new RoomError(413, "err.upload.tooLarge") : error);
   } finally {
     space?.ok && space.release();
+  }
+}
+
+/** Delete one subtitle track belonging to a video: DELETE /library/upload?media=<mediaId>&index=<n> */
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ roomId: string }> }) {
+  try {
+    assertSameOrigin(request);
+    const { roomId } = await params;
+    const { room, you } = requireMembership(roomId, getSession(request));
+    if (you.id !== room.hostId) throw new RoomError(403, "err.host.delete");
+    assertAdmin(request);
+
+    const mediaId = request.nextUrl.searchParams.get("media") ?? "";
+    const media = isMediaId(mediaId) ? getMedia(mediaId) : undefined;
+    if (!media) throw new RoomError(404, "err.media.notInLibrary");
+    const index = Number(request.nextUrl.searchParams.get("index"));
+    const caption = Number.isInteger(index) ? media.captions[index] : undefined;
+    if (!caption) throw new RoomError(404, "err.media.notInLibrary");
+
+    const root = mediaRoot();
+    const target = resolve(root, caption.file);
+    if (!target.startsWith(root + sep)) throw new RoomError(400, "err.file.outside");
+    await rm(target, { force: true });
+    usageChanged();
+    await scanLibrary();
+    return Response.json({ ok: true }, { headers: noStore });
+  } catch (error) {
+    return roomResponse(error);
   }
 }

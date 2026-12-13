@@ -1,26 +1,77 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { formatNumber } from "./i18n/format";
-import { useI18n } from "./i18n";
+import { Failure, problemOf, useI18n, type Problem } from "./i18n";
 import { rovingRef } from "./roving";
 import { Segmented, Slider, Swatches, Switch, backgroundColors, outlineColors, seconds, signed, textColors } from "./settings-controls";
 import {
   defaultSubtitleSettings, fontStacks, getSubtitleSettings, resetSubtitleSettings, subtitlePresets, updateSubtitleSettings, useSubtitleSettings,
   type SubtitleFont,
 } from "./subtitle-settings";
+import { putFile } from "./upload-client";
 import type { Caption } from "./use-subtitle-track";
 
 /**
  * The subtitles panel: opened by the Subtitles button, under the buttons. The track list is at the very top, so picking a
  * language is one tap; delay, stacking and the look of the text follow below.
  */
-export function SubtitlesPanel({ captions, trackIndex, onSelectTrack, closing, onClose }: { captions: Caption[]; trackIndex: number; onSelectTrack: (index: number) => void; closing?: boolean; onClose: () => void }) {
-  const { t, tn, locale } = useI18n();
+export function SubtitlesPanel({ captions, trackIndex, onSelectTrack, closing, onClose, roomId, mediaId, canManage }: {
+  captions: Caption[];
+  trackIndex: number;
+  onSelectTrack: (index: number) => void;
+  closing?: boolean;
+  onClose: () => void;
+  roomId?: string;
+  mediaId?: string;
+  canManage?: boolean;
+}) {
+  const { t, tn, say, locale } = useI18n();
   const s = useSubtitleSettings();
   const set = updateSubtitleSettings;
   // Read the live value, not the last rendered one, so quick repeated taps all count.
   const nudge = (amount: number) => set({ delay: Math.round((getSubtitleSettings().delay + amount) * 10) / 10 });
+  const uploadPicker = useRef<HTMLInputElement>(null);
+  const [uploadStatus, setUploadStatus] = useState<{ busy?: boolean; ok?: boolean; problem: Problem }>();
+
+  async function uploadMany(event: ChangeEvent<HTMLInputElement>) {
+    const files = [...(event.target.files ?? [])];
+    event.target.value = "";
+    if (!files.length || !roomId || !mediaId) return;
+    let added = 0;
+    let firstError: Problem | undefined;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (!/\.(srt|vtt)$/i.test(file.name)) {
+        firstError ??= { key: "subs.add.errFile" };
+        continue;
+      }
+      setUploadStatus({ busy: true, problem: { key: "subs.upload.busy", params: { current: i + 1, total: files.length, name: file.name } } });
+      try {
+        await putFile(`/api/rooms/${roomId}/library/upload?name=${encodeURIComponent(file.name)}&media=${encodeURIComponent(mediaId)}`, file, () => {});
+        added++;
+      } catch (reason) {
+        firstError ??= problemOf(reason, "subs.add.fail");
+      }
+    }
+    if (firstError) {
+      setUploadStatus({ problem: firstError });
+    } else if (added > 0) {
+      setUploadStatus({ ok: true, problem: { key: added === 1 ? "subs.upload.ok.one" : "subs.upload.ok.other", params: { count: added } } });
+    }
+  }
+
+  async function removeSelected() {
+    if (!roomId || !mediaId || trackIndex < 0 || uploadStatus?.busy) return;
+    setUploadStatus({ busy: true, problem: { key: "subs.upload.removing" } });
+    try {
+      const response = await fetch(`/api/rooms/${roomId}/library/upload?media=${encodeURIComponent(mediaId)}&index=${trackIndex}`, { method: "DELETE" });
+      if (!response.ok) throw new Failure(await response.json().catch(() => null), "subs.upload.removeFail");
+      setUploadStatus({ ok: true, problem: { key: "subs.upload.removed" } });
+    } catch (reason) {
+      setUploadStatus({ problem: problemOf(reason, "subs.upload.removeFail") });
+    }
+  }
 
   const list = useRef<HTMLDivElement | null>(null);
   const listRef = useCallback((element: HTMLDivElement | null) => { list.current = element; return rovingRef(element); }, []);
@@ -81,8 +132,28 @@ export function SubtitlesPanel({ captions, trackIndex, onSelectTrack, closing, o
       <div className="set-group">
         <div className="subs-track-head">
           <h3>{t("subs.track")}</h3>
-          {captions.length > 0 && <small>{tn("subs.trackCount", captions.length)}</small>}
+          <div className="subs-track-actions">
+            {captions.length > 0 && <small>{tn("subs.trackCount", captions.length)}</small>}
+            {canManage && roomId && mediaId && (
+              <>
+                <button className="subs-upload-btn" type="button" disabled={uploadStatus?.busy} onClick={() => uploadPicker.current?.click()}>
+                  + {t("subs.upload.button")}
+                </button>
+                {trackIndex >= 0 && (
+                  <button className="subs-remove-btn" type="button" disabled={uploadStatus?.busy} onClick={() => void removeSelected()} title={t("subs.upload.remove")}>
+                    {t("subs.upload.remove")}
+                  </button>
+                )}
+                <input ref={uploadPicker} type="file" hidden multiple accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={uploadMany} />
+              </>
+            )}
+          </div>
         </div>
+        {uploadStatus && (
+          <p role={uploadStatus.ok ? "status" : "alert"} className={uploadStatus.ok ? "set-note subs-ok" : uploadStatus.busy ? "set-note" : "room-error"}>
+            {say(uploadStatus.problem)}
+          </p>
+        )}
         {captions.length ? (
           <>
             {searchable && (

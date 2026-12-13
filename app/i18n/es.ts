@@ -570,5 +570,13 @@ export const es: Record<MessageKey, string> = {
   "admin.openRoom": "Entrar",
   "admin.videos.directNote": "Sube o borra videos aquí mismo, o desde la pestaña Video dentro de cualquier sala.",
   "admin.videos.empty": "Todavía no hay videos en el servidor.",
+  "subs.upload.button": "Subir .vtt / .srt",
+  "subs.upload.busy": "Subiendo {current} de {total}: {name}…",
+  "subs.upload.ok.one": "Se añadió 1 pista de subtítulos.",
+  "subs.upload.ok.other": "Se añadieron {count} pistas de subtítulos.",
+  "subs.upload.remove": "Quitar",
+  "subs.upload.removing": "Quitando pista de subtítulos…",
+  "subs.upload.removed": "Pista de subtítulos quitada.",
+  "subs.upload.removeFail": "No se pudo quitar esa pista de subtítulos.",
   // @@END
 };

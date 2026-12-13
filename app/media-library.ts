@@ -30,9 +30,19 @@ export function mediaRoot() {
 
 // ---------- Probing ----------
 
+type ProbeSubtitle = {
+  index: number;
+  codec: string;
+  lang: string;
+  title: string;
+  forced: boolean;
+  sdh: boolean;
+};
+
 type Probe = {
   duration: number; width: number; height: number; container: string;
   vcodec: string; pixFmt: string; acodec: string; bitrate: number;
+  subtitles: ProbeSubtitle[];
 };
 
 /** A problem with one file, as a message code the page can translate. */
@@ -51,6 +61,17 @@ function run(command: string, args: string[]) {
   });
 }
 
+const textSubtitleCodecs = new Set(["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"]);
+const iso3to2: Record<string, string> = {
+  eng: "en", spa: "es", fre: "fr", fra: "fr", ger: "de", deu: "de", ita: "it", por: "pt",
+  jpn: "ja", kor: "ko", chi: "zh", zho: "zh", ara: "ar", rus: "ru", dut: "nl", nld: "nl",
+  pol: "pl", tur: "tr", vie: "vi", tha: "th", ind: "id", hin: "hi", heb: "he", ukr: "uk",
+  swe: "sv", nor: "no", nob: "nb", dan: "da", fin: "fi", cze: "cs", ces: "cs", hun: "hu",
+  rum: "ro", ron: "ro", gre: "el", ell: "el", bul: "bg", hrv: "hr", msa: "ms", may: "ms",
+  fil: "fil", tgl: "tl",
+};
+const extractedAttempted = new Set<string>();
+
 async function probe(file: string, hls: boolean): Promise<Probe> {
   const tool = process.env.FFPROBE_PATH ?? "ffprobe";
   const out = await run(tool, [
@@ -59,18 +80,65 @@ async function probe(file: string, hls: boolean): Promise<Probe> {
   ]);
   const data = JSON.parse(out) as {
     format?: { duration?: string; bit_rate?: string; format_name?: string };
-    streams?: { codec_type: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; duration?: string; disposition?: { attached_pic?: number } }[];
+    streams?: {
+      index?: number;
+      codec_type: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; duration?: string;
+      disposition?: { attached_pic?: number; forced?: number; hearing_impaired?: number };
+      tags?: { language?: string; title?: string };
+    }[];
   };
   const video = data.streams?.find(stream => stream.codec_type === "video" && !stream.disposition?.attached_pic);
   const audio = data.streams?.find(stream => stream.codec_type === "audio");
   if (!video) throw new Problem("scan.noVideo");
   const duration = Number(data.format?.duration ?? video.duration);
   if (!Number.isFinite(duration) || duration <= 0) throw new Problem("scan.noDuration");
+  const subtitles: ProbeSubtitle[] = [];
+  for (const stream of data.streams ?? []) {
+    if (stream.codec_type !== "subtitle" || stream.index === undefined) continue;
+    const codec = (stream.codec_name ?? "").toLowerCase();
+    if (!textSubtitleCodecs.has(codec)) continue;
+    const rawLang = (stream.tags?.language ?? "").trim().toLowerCase();
+    const lang = iso3to2[rawLang] ?? (/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i.test(rawLang) && rawLang !== "und" ? rawLang : "");
+    const title = (stream.tags?.title ?? "").trim();
+    const forced = !!stream.disposition?.forced || /\bforced\b/i.test(title);
+    const sdh = !!stream.disposition?.hearing_impaired || /\b(sdh|cc|hi|hearing)\b/i.test(title);
+    subtitles.push({ index: stream.index, codec, lang, title, forced, sdh });
+  }
   return {
     duration, width: video.width ?? 0, height: video.height ?? 0,
     container: data.format?.format_name ?? "", vcodec: video.codec_name ?? "", pixFmt: video.pix_fmt ?? "",
     acodec: audio?.codec_name ?? "", bitrate: Number(data.format?.bit_rate) || 0,
+    subtitles,
   };
+}
+
+/**
+ * Extract embedded text subtitles from a video container (e.g. MKV/MP4) into sidecar .vtt files in one fast ffmpeg pass,
+ * so uploading a single video file with embedded tracks makes all its subtitles immediately selectable in the browser.
+ */
+async function extractEmbeddedSubtitles(videoFile: string, folder: string, stem: string, subtitles: ProbeSubtitle[]) {
+  if (!subtitles.length) return false;
+  const tool = process.env.FFMPEG_PATH ?? "ffmpeg";
+  const usedTags = new Set<string>();
+  const args = ["-v", "error", "-nostdin", "-y", "-i", videoFile];
+  let mapped = 0;
+  for (const sub of subtitles.slice(0, 60)) {
+    const baseLang = sub.lang || `track${mapped + 1}`;
+    const suffix = sub.forced ? "-forced" : sub.sdh ? "-sdh" : "";
+    let tag = `${baseLang}${suffix}`;
+    let copy = 2;
+    while (usedTags.has(tag.toLowerCase())) tag = `${baseLang}${suffix}${copy++}`;
+    usedTags.add(tag.toLowerCase());
+    args.push("-map", `0:${sub.index}`, "-c:s", "webvtt", join(folder, `${stem}.${tag}.vtt`));
+    mapped++;
+  }
+  if (!mapped) return false;
+  try {
+    await run(tool, args);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** True when the MP4's index (moov) comes before the media data, so playback can start without reading the file's end. */
@@ -145,7 +213,8 @@ function languageLabel(code: string): string {
       if (name && name !== code) return name;
     } catch { /* Fall through to the raw code. */ }
   }
-  return code.charAt(0).toUpperCase() + code.slice(1);
+  const pretty = code.replace(/[_-]+/g, " ").trim();
+  return pretty ? pretty.charAt(0).toUpperCase() + pretty.slice(1) : "Subtitles";
 }
 
 function sidecars(names: string[], dir: string, stem: string | null, hls: boolean) {
@@ -268,18 +337,32 @@ async function scan(): Promise<ScanResult> {
         const folder = dirname(item.absolute);
         const stem = item.kind === "file" ? basename(item.absolute, extname(item.absolute)) : null;
         const sibling = item.kind === "hls" ? await readdir(folder) : item.names;
-        const { captions, poster } = sidecars(sibling, item.dir, stem, item.kind === "hls");
+        let { captions, poster } = sidecars(sibling, item.dir, stem, item.kind === "hls");
         seen.add(id);
         await Promise.all(captions.map(async caption => {
           const captionInfo = await stat(join(root, caption.file)).catch(() => undefined);
           caption.sig = captionInfo ? `${captionInfo.size}-${Math.round(captionInfo.mtimeMs)}` : "";
         }));
-        const sidecarSig = `v${scanVersion}|${sig}|${captions.map(caption => `${caption.file}:${caption.sig}`).join(",")}|${poster ?? ""}`;
+        let sidecarSig = `v${scanVersion}|${sig}|${captions.map(caption => `${caption.file}:${caption.sig}`).join(",")}|${poster ?? ""}`;
         if (existing.get(id) === sidecarSig) { result.total++; continue; }
         if (existing.has(id)) changed.push(id);
 
         const extension = extname(item.absolute).toLowerCase();
         const probed = await probe(item.absolute, item.kind === "hls");
+        // If a single-file video has embedded text subtitles and no sidecars yet, extract them automatically once.
+        const extractKey = `${id}|${sig}`;
+        if (item.kind === "file" && stem && captions.length === 0 && probed.subtitles.length > 0 && !extractedAttempted.has(extractKey)) {
+          extractedAttempted.add(extractKey);
+          if (await extractEmbeddedSubtitles(item.absolute, folder, stem, probed.subtitles)) {
+            const refreshed = await readdir(folder).catch(() => sibling);
+            ({ captions, poster } = sidecars(refreshed, item.dir, stem, false));
+            await Promise.all(captions.map(async caption => {
+              const captionInfo = await stat(join(root, caption.file)).catch(() => undefined);
+              caption.sig = captionInfo ? `${captionInfo.size}-${Math.round(captionInfo.mtimeMs)}` : "";
+            }));
+            sidecarSig = `v${scanVersion}|${sig}|${captions.map(caption => `${caption.file}:${caption.sig}`).join(",")}|${poster ?? ""}`;
+          }
+        }
         const verdict = rate(item.kind, extension, probed);
         const faststart = item.kind === "file" && [".mp4", ".m4v", ".mov"].includes(extension) ? await hasFaststart(item.absolute) : true;
         const heavy = item.kind === "file" && (probed.height > 1080 || probed.bitrate > 12e6);

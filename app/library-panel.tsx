@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { captionLabel, commonLanguages as subtitleLanguages } from "./i18n/caption-label";
+import { captionLabel } from "./i18n/caption-label";
 import { formatNumber } from "./i18n/format";
 import { ConfirmButton } from "./confirm-button";
 import { Failure, problemOf, useI18n, type Problem } from "./i18n";
@@ -61,49 +61,67 @@ function QualityControl({ quality, onQuality, profile, media }: QualityProps & {
 }
 
 
-/** The host adds a subtitle file (.srt or .vtt) to the video that is playing. Everyone can then pick it in their player. */
+/** The host adds one or many subtitle files (.vtt or .srt) to the playing video with zero language-picker ceremony. */
 function AddSubtitles({ roomId, media }: { roomId: string; media: MediaInfo }) {
   const { t, say, locale } = useI18n();
-  const [lang, setLang] = useState("en");
-  const [custom, setCustom] = useState("");
-  // The outcome is kept as data (not as a finished sentence), so switching language rewrites it.
   const [status, setStatus] = useState<{ busy?: boolean; ok?: boolean; problem: Problem }>();
   const picker = useRef<HTMLInputElement>(null);
 
   async function add(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const files = [...(event.target.files ?? [])];
     event.target.value = "";
-    if (!file) return;
-    const code = lang === "other" ? custom.trim() : lang;
-    if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(code)) {
-      setStatus({ problem: { key: "subs.add.errCode" } });
-      return;
+    if (!files.length) return;
+    let added = 0;
+    let firstError: Problem | undefined;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (!/\.(srt|vtt)$/i.test(file.name)) {
+        firstError ??= { key: "subs.add.errFile" };
+        continue;
+      }
+      setStatus({ busy: true, problem: { key: "subs.upload.busy", params: { current: i + 1, total: files.length, name: file.name } } });
+      try {
+        await putFile(`/api/rooms/${roomId}/library/upload?name=${encodeURIComponent(file.name)}&media=${encodeURIComponent(media.id)}`, file, () => {});
+        added++;
+      } catch (reason) {
+        firstError ??= problemOf(reason, "subs.add.fail");
+      }
     }
-    if (!/\.(srt|vtt)$/i.test(file.name)) {
-      setStatus({ problem: { key: "subs.add.errFile" } });
-      return;
-    }
-    setStatus({ busy: true, problem: { key: "subs.add.busy", params: { name: file.name } } });
+    if (firstError) setStatus({ problem: firstError });
+    else if (added > 0) setStatus({ ok: true, problem: { key: added === 1 ? "subs.upload.ok.one" : "subs.upload.ok.other", params: { count: added } } });
+  }
+
+  async function removeTrack(index: number) {
+    if (status?.busy) return;
+    setStatus({ busy: true, problem: { key: "subs.upload.removing" } });
     try {
-      await putFile(`/api/rooms/${roomId}/library/upload?name=${encodeURIComponent(file.name)}&media=${media.id}&lang=${encodeURIComponent(code)}`, file, () => {});
-      setStatus({ ok: true, problem: { key: "subs.add.ok" } });
+      const response = await fetch(`/api/rooms/${roomId}/library/upload?media=${encodeURIComponent(media.id)}&index=${index}`, { method: "DELETE" });
+      if (!response.ok) throw new Failure(await response.json().catch(() => null), "subs.upload.removeFail");
+      setStatus({ ok: true, problem: { key: "subs.upload.removed" } });
     } catch (reason) {
-      setStatus({ problem: problemOf(reason, "subs.add.fail") });
+      setStatus({ problem: problemOf(reason, "subs.upload.removeFail") });
     }
   }
 
   return (
     <Fold title={t("subs.add.legend")}>
-      <p className="fold-note">{media.captions.length ? media.captions.map(caption => captionLabel(caption.lang, caption.label, locale, t)).join(", ") : t("subs.add.none")}</p>
       <div className="subs-form">
-        <select aria-label={t("subs.add.language")} value={lang} onChange={event => setLang(event.target.value)}>
-          {subtitleLanguages.map(code => <option key={code} value={code}>{captionLabel(code, code, locale, t)}</option>)}
-          <option value="other">{t("subs.add.other")}</option>
-        </select>
-        {lang === "other" && <input aria-label={t("subs.add.code")} placeholder={t("subs.add.placeholder")} maxLength={11} value={custom} onChange={event => setCustom(event.target.value)} />}
-        <button className="btn" type="button" onClick={() => picker.current?.click()} disabled={status?.busy}>{t("subs.add.button")}</button>
-        <input ref={picker} type="file" hidden accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={add} />
+        <button className="btn btn-primary" type="button" onClick={() => picker.current?.click()} disabled={status?.busy}>{t("subs.upload.button")}</button>
+        <input ref={picker} type="file" hidden multiple accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={add} />
       </div>
+      {media.captions.length > 0 ? (
+        <ul className="subs-track-chips">
+          {media.captions.map((caption, index) => {
+            const label = captionLabel(caption.lang, caption.label, locale, t);
+            return (
+              <li key={`${caption.lang}-${index}`}>
+                <span>{label}{caption.lang && caption.lang.toLowerCase() !== label.toLowerCase() ? ` (${caption.lang})` : ""}</span>
+                <button type="button" disabled={status?.busy} onClick={() => void removeTrack(index)} aria-label={`${t("subs.upload.remove")} ${label}`} title={t("subs.upload.remove")}>✕</button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="fold-note">{t("subs.add.none")}</p>}
       {status && <p role={status.ok ? "status" : "alert"} className={status.ok ? "subs-ok" : status.busy ? undefined : "room-error"}>{say(status.problem)}</p>}
     </Fold>
   );

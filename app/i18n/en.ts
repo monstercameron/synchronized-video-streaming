@@ -574,6 +574,14 @@ export const en = {
   "admin.openRoom": "Open",
   "admin.videos.directNote": "Upload or delete videos here directly, or from inside any room's Video tab.",
   "admin.videos.empty": "No videos on the server yet.",
+  "subs.upload.button": "Upload .vtt / .srt",
+  "subs.upload.busy": "Uploading {current} of {total}: {name}…",
+  "subs.upload.ok.one": "Added 1 subtitle track.",
+  "subs.upload.ok.other": "Added {count} subtitle tracks.",
+  "subs.upload.remove": "Remove",
+  "subs.upload.removing": "Removing subtitle track…",
+  "subs.upload.removed": "Subtitle track removed.",
+  "subs.upload.removeFail": "Could not remove that subtitle track.",
   // @@END
 } as const;
 

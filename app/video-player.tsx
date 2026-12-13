@@ -643,7 +643,7 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
           </button>
           <button
             ref={subsButton} className="player-button" type="button" onClick={() => togglePanel("subtitles")}
-            aria-expanded={subsOpen} data-on={subs.index >= 0} disabled={!captions.length}
+            aria-expanded={subsOpen} data-on={subs.index >= 0} disabled={!captions.length && !room?.isHost}
             title={subs.index >= 0 ? subs.label : t("player.subtitlesOff")}
           >
             <PlayerIcon name="captions" />
@@ -706,7 +706,12 @@ function VideoPlayerView({ title, source, kind, poster, captions, room, media, l
         {roomError && <p className="player-notice" role="alert">{say(roomError)}</p>}
       </div>
 
-      {panelView.shown === "subtitles" && <SubtitlesPanel captions={captions} trackIndex={subs.index} onSelectTrack={subs.select} closing={panelView.closing} onClose={closePanels} />}
+      {panelView.shown === "subtitles" && (
+        <SubtitlesPanel
+          captions={captions} trackIndex={subs.index} onSelectTrack={subs.select} closing={panelView.closing} onClose={closePanels}
+          roomId={room?.id} mediaId={media.id} canManage={!!room?.isHost}
+        />
+      )}
       {panelView.shown === "settings" && (
         <PlayerSettings
           closing={panelView.closing} tab={settingsTab} onTab={setSettingsTab} onClose={closePanels}
