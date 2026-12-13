@@ -1,7 +1,9 @@
 import type { NextRequest } from "next/server";
 import { assertAdmin, usingDefaultPassword } from "../../admin-auth";
+import { getMedia, listMedia, toLibraryItem } from "../../media-catalog";
+import { imageExtensions, scanLibrary, subtitleExtensions, videoExtensions } from "../../media-library";
 import { storage } from "../../media-quota";
-import { mediaRetentionSummary, pruneStaleVideos, setMediaRetentionConfig } from "../../media-retention";
+import { deleteMediaFiles, mediaRetentionSummary, pruneStaleVideos, setMediaRetentionConfig } from "../../media-retention";
 import { noStore, readBody, roomResponse } from "../../room-http";
 import { closeAllRooms, closeRoom, kickMember, listRooms, pruneStaleRooms, RoomError, roomRetentionConfig, setRoomRetentionConfig, transferHost } from "../../room-store";
 import { isOpen, lockEnabled, setOpen } from "../../site-lock";
@@ -17,6 +19,9 @@ async function state() {
     roomRetention: roomRetentionConfig(),
     mediaRetention: mediaRetentionSummary(),
     storage: await storage(),
+    videos: listMedia().map(toLibraryItem),
+    maxUploadBytes: Number(process.env.MAX_UPLOAD_GB ?? 20) * 1024 ** 3,
+    allowedUploads: [...videoExtensions, ...subtitleExtensions, ...imageExtensions],
   };
 }
 
@@ -43,6 +48,7 @@ export async function POST(request: NextRequest) {
     assertAdmin(request);
     const roomId = typeof body.roomId === "string" ? body.roomId : "";
     const memberId = typeof body.memberId === "string" ? body.memberId : "";
+    const mediaId = typeof body.mediaId === "string" ? body.mediaId : "";
     if (body.type === "open") setOpen(true);
     else if (body.type === "lock") setOpen(false);
     else if (body.type === "closeAll") closeAllRooms();
@@ -51,6 +57,13 @@ export async function POST(request: NextRequest) {
     else if (body.type === "transferHost" && roomId && memberId) transferHost(roomId, memberId);
     else if (body.type === "pruneRooms") pruneStaleRooms();
     else if (body.type === "pruneMedia") await pruneStaleVideos(Date.now(), true);
+    else if (body.type === "rescanMedia") await scanLibrary();
+    else if (body.type === "deleteMedia" && mediaId) {
+      const media = getMedia(mediaId);
+      if (!media) throw new RoomError(404, "err.media.notInLibrary");
+      await deleteMediaFiles(media);
+      await scanLibrary();
+    }
     else if (body.type === "setRetention") {
       if (typeof body.staleDays === "number" || typeof body.autoDelete === "boolean") {
         setMediaRetentionConfig({

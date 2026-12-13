@@ -1,16 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { ConfirmButton } from "./confirm-button";
 import { OwnedRooms } from "./room-exit";
 import { Failure, LanguageSwitch, problemOf, useI18n, type Problem } from "./i18n";
 import type { ApiError } from "./i18n/core";
-import { formatDuration, formatSize } from "./media-format";
+import { formatDuration, formatSize, resolutionLabel } from "./media-format";
 import type { MediaRetentionSummary } from "./media-retention";
 import { useListPresence } from "./motion";
-import { isCustomCode } from "./room-shared";
+import { isCustomCode, type LibraryItem } from "./room-shared";
 import { checkRoomEntry, notifySiteAccessChanged, watchSiteAccess } from "./site-access-client";
 import type { AdminRoom } from "./room-store";
+import { putFile } from "./upload-client";
+
+type AdminUpload = { id: number; name: string; percent: number; error?: Problem };
 
 type AdminState = {
   open: boolean;
@@ -20,6 +23,9 @@ type AdminState = {
   roomRetention?: { emptyHours: number; idleHours: number };
   mediaRetention?: MediaRetentionSummary;
   storage?: { used: number; quota: number; pending: number; free: number };
+  videos?: LibraryItem[];
+  maxUploadBytes?: number;
+  allowedUploads?: string[];
 };
 const noRooms: AdminRoom[] = [];
 
@@ -194,6 +200,10 @@ export function AdminPanel() {
   const poll = useRef<AbortController>(null);
   // Rooms the admin opened or folded by hand (the rest follow the "few rooms are open" rule).
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [uploads, setUploads] = useState<AdminUpload[]>([]);
+  const uploadRows = useListPresence(uploads, upload => String(upload.id));
+  const uploadPicker = useRef<HTMLInputElement>(null);
+  const uploadCount = useRef(0);
 
   const apply = useCallback(async (response: Response, fallback: "admin.err.load" | "admin.err.action", signal?: AbortSignal) => {
     const payload = await response.json().catch(() => null);
@@ -261,6 +271,35 @@ export function AdminPanel() {
       notifySiteAccessChanged();
       window.location.reload();
     });
+  }
+
+  async function uploadVideos(event: ChangeEvent<HTMLInputElement>) {
+    const files = [...(event.target.files ?? [])];
+    event.target.value = "";
+    const size = (bytes: number) => formatSize(bytes, locale);
+    for (const file of files) {
+      const id = ++uploadCount.current;
+      const dot = file.name.lastIndexOf(".");
+      const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
+      const refusal: Problem | undefined = state?.allowedUploads && !state.allowedUploads.includes(extension)
+        ? extension ? { key: "lib.refuse.type", params: { ext: extension } } : { key: "lib.refuse.typeNone" }
+        : state?.maxUploadBytes && file.size > state.maxUploadBytes ? { key: "lib.refuse.limit", params: { limit: size(state.maxUploadBytes) } }
+        : state?.storage && file.size > state.storage.free ? { key: "lib.refuse.space", params: { free: size(state.storage.free), quota: size(state.storage.quota), size: size(file.size) } }
+        : undefined;
+      if (refusal) {
+        setUploads(list => [...list, { id, name: file.name, percent: 0, error: refusal }]);
+        continue;
+      }
+      setUploads(list => [...list, { id, name: file.name, percent: 0 }]);
+      const update = (change: Partial<AdminUpload>) => setUploads(list => list.map(item => item.id === id ? { ...item, ...change } : item));
+      try {
+        await putFile(`/api/admin/upload?name=${encodeURIComponent(file.name)}`, file, percent => update({ percent }));
+        setUploads(list => list.filter(item => item.id !== id));
+      } catch (reason) {
+        update({ error: problemOf(reason, "upload.err.failed") });
+      }
+    }
+    void load(true);
   }
 
   const lockAction = state?.open ? "lock" : "open";
@@ -368,12 +407,15 @@ export function AdminPanel() {
                   </span>
                   <span className="admin-room-video">{room.video ? t("admin.room.video", { title: room.video }) : t("admin.room.noVideo")}</span>
                 </button>
-                <ConfirmButton
-                  confirming={confirming === `close:${room.id}`} disabled={busy}
-                  label={t("admin.close")} sureLabel={t("confirm.sure")}
-                  aria={t("admin.closeAria", { id: label, people: tn("admin.people", room.members.length) })} sureAria={t("admin.closeConfirm", { id: label })}
-                  onClick={() => void act(`close:${room.id}`, { type: "closeRoom", roomId: room.id }, true)}
-                />
+                <div className="admin-room-head-actions">
+                  <a className="btn admin-open-room" href={`/?room=${encodeURIComponent(room.id)}`}>{t("admin.openRoom")}</a>
+                  <ConfirmButton
+                    confirming={confirming === `close:${room.id}`} disabled={busy}
+                    label={t("admin.close")} sureLabel={t("confirm.sure")}
+                    aria={t("admin.closeAria", { id: label, people: tn("admin.people", room.members.length) })} sureAria={t("admin.closeConfirm", { id: label })}
+                    onClick={() => void act(`close:${room.id}`, { type: "closeRoom", roomId: room.id }, true)}
+                  />
+                </div>
               </div>
               <div id={`room-${room.id}`} hidden={!open}>
                 <AdminPeople room={room} confirming={confirming} busy={busy} act={act} />
@@ -450,13 +492,52 @@ export function AdminPanel() {
             </div>
           </div>
         )}
-        <p className="sheet-note">{t("admin.videosNote")}</p>
-        <ol className="admin-steps">
-          <li>{t("admin.videos.step1")}</li>
-          <li>{t("admin.videos.step2")}</li>
-          <li>{t("admin.videos.step3")}</li>
-        </ol>
-        <a className="btn btn-primary admin-cta" href="/">{t("admin.videos.start")}</a>
+        <p className="sheet-note">{t("admin.videos.directNote")}</p>
+        <div className="library-actions admin-upload-actions">
+          <button className="btn btn-primary" type="button" onClick={() => uploadPicker.current?.click()}>{t("lib.upload")}</button>
+          <button className="btn" type="button" disabled={busy} onClick={() => void act("rescanMedia", { type: "rescanMedia" }, false)}>{t("lib.rescan")}</button>
+          <input ref={uploadPicker} type="file" hidden multiple accept="video/*,.mkv,.srt,.vtt,image/*" onChange={uploadVideos} />
+        </div>
+        {uploadRows.map(({ item: upload, key, leaving }) => (
+          <div className="upload" key={key} data-error={!!upload.error} data-leaving={leaving} inert={leaving}>
+            <div className="upload-head">
+              <span>{upload.name}</span>
+              {!upload.error && <b aria-hidden="true">{upload.percent}%</b>}
+            </div>
+            {upload.error ? <em role="alert">{say(upload.error)}</em> : (
+              <div className="upload-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={upload.percent} aria-label={t("lib.uploading", { name: upload.name })}>
+                <i style={{ transform: `scaleX(${upload.percent / 100})` }} />
+              </div>
+            )}
+          </div>
+        ))}
+        {state?.videos && (state.videos.length > 0 ? (
+          <ul className="admin-video-list">
+            {state.videos.map(item => {
+              const itemSize = formatSize(item.size, locale);
+              return (
+                <li key={item.id} className="admin-video-row">
+                  <div className="admin-video-info">
+                    <strong className="video-name">{item.title}</strong>
+                    <span className="video-badges">
+                      <span className="compat" data-compat={item.compat}>{t(`compat.${item.compat}` as const)}</span>
+                      {[formatDuration(item.duration), resolutionLabel(item.height), item.vcodec.toUpperCase(), itemSize].filter(Boolean).map(fact => <span key={fact}>{fact}</span>)}
+                    </span>
+                  </div>
+                  <ConfirmButton
+                    confirming={confirming === `deleteMedia:${item.id}`} disabled={busy}
+                    label={t("lib.delete", { size: itemSize })} sureLabel={t("lib.deleteSure", { size: itemSize })}
+                    aria={t("lib.deleteAria", { title: item.title, size: itemSize })}
+                    sureAria={t("lib.deleteConfirm", { title: item.title, size: itemSize })}
+                    title={t("lib.deleteTitle", { size: itemSize })}
+                    onClick={() => void act(`deleteMedia:${item.id}`, { type: "deleteMedia", mediaId: item.id }, true)}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="sheet-note">{t("admin.videos.empty")}</p>)}
+        <a className="btn admin-cta" href="/">{t("admin.back")}</a>
       </section>
       <LanguageSwitch />
     </main>

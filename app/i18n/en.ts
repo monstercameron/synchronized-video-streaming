@@ -570,6 +570,10 @@ export const en = {
   "yt.captionsOff": "Turn YouTube captions on",
   "chat.typing.one": "{name} is typing",
   "chat.typing.other": "{names} are typing",
+  "owner.open": "Open",
+  "admin.openRoom": "Open",
+  "admin.videos.directNote": "Upload or delete videos here directly, or from inside any room's Video tab.",
+  "admin.videos.empty": "No videos on the server yet.",
   // @@END
 } as const;
 

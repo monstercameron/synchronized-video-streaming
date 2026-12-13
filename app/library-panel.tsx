@@ -8,10 +8,11 @@ import { Failure, problemOf, useI18n, type Problem } from "./i18n";
 import { useListPresence } from "./motion";
 import { watchSiteAccess } from "./site-access-client";
 import { rovingRef } from "./roving";
-import type { ApiError, MessageKey } from "./i18n/core";
+import type { ApiError } from "./i18n/core";
 import type { DeviceProfile } from "./device";
 import { formatDuration, formatSize, resolutionLabel } from "./media-format";
 import type { LibraryItem, MediaInfo, RoomCommand, RoomSnapshot } from "./room-shared";
+import { putFile } from "./upload-client";
 import { fixedHeight, type Quality } from "./use-playback-quality";
 import { FindDetails, useMediaMeta } from "./video-meta";
 
@@ -20,28 +21,6 @@ type Storage = { used: number; quota: number; pending: number; free: number };
 
 /** How long a delete button that asked "Sure?" waits for its second tap. */
 const confirmMs = 6000;
-
-function putFile(url: string, file: File, onProgress: (percent: number) => void) {
-  return new Promise<void>((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open("PUT", url);
-    request.upload.onprogress = event => { if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100)); };
-    request.onload = () => {
-      if (request.status < 300) return resolve();
-      let payload: ApiError | null = null;
-      try { payload = JSON.parse(request.responseText) as ApiError; } catch { /* Not a JSON answer: use a status-specific fallback. */ }
-      const fallback: MessageKey = request.status === 413 ? "err.upload.tooLarge"
-        : request.status === 507 ? "err.upload.ranOut"
-        : request.status === 408 || request.status === 504 ? "upload.err.timeout"
-        : "upload.err.failed";
-      reject(new Failure(payload, fallback));
-    };
-    request.ontimeout = () => reject(new Failure(null, "upload.err.timeout"));
-    request.onabort = () => reject(new Failure(null, "upload.err.dropped"));
-    request.onerror = () => reject(new Failure(null, "upload.err.dropped"));
-    request.send(file);
-  });
-}
 
 type QualityProps = { quality: Quality; onQuality: (quality: Quality) => void; profile: DeviceProfile };
 
@@ -374,8 +353,7 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
                 {extra && <span className="video-meta">{extra}</span>}
                 {(item.compat !== "universal" || !item.faststart) && <span className="video-note">{notesText(item)}</span>}
               </button>
-              {/* The video that is playing cannot be deleted, and its "Now playing" tag already says it: no disabled button. */}
-              {admin && !current && (
+              {admin && (
                 <ConfirmButton
                   confirming={confirming === item.id} disabled={!!pending}
                   label={t("lib.delete", { size: size(item.size) })} sureLabel={t("lib.deleteSure", { size: size(item.size) })}

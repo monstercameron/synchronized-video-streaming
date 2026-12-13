@@ -566,5 +566,9 @@ export const es: Record<MessageKey, string> = {
   "yt.captionsOff": "Activar subtítulos de YouTube",
   "chat.typing.one": "{name} está escribiendo",
   "chat.typing.other": "{names} están escribiendo",
+  "owner.open": "Entrar",
+  "admin.openRoom": "Entrar",
+  "admin.videos.directNote": "Sube o borra videos aquí mismo, o desde la pestaña Video dentro de cualquier sala.",
+  "admin.videos.empty": "Todavía no hay videos en el servidor.",
   // @@END
 };

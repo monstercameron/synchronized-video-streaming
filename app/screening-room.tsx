@@ -68,6 +68,12 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
   const [clockOffset, setClockOffset] = useState<number>();
   const [attempt, setAttempt] = useState(0);
   const [name, setName] = useState("");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("screening-name");
+      if (saved) setName(current => current || saved);
+    } catch { /* Storage can be blocked. */ }
+  }, []);
   const [joining, setJoining] = useState(false);
   const [mode, setMode] = useState<"start" | "join">("start");
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -332,6 +338,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
     setError(undefined);
     setNotice(undefined);
     try {
+      try { localStorage.setItem("screening-name", name.trim()); } catch { /* Storage can be blocked. */ }
       const response = await post("/api/rooms", body);
       const result = await response.json() as { roomId: string };
       const url = new URL(window.location.href);
@@ -373,6 +380,24 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
   }
 
   const identity = room?.members.find(member => member.id === room.youId);
+  useEffect(() => {
+    if (!identity?.name) return;
+    setName(current => current || identity.name);
+    try { localStorage.setItem("screening-name", identity.name); } catch { /* Storage can be blocked. */ }
+  }, [identity?.name]);
+
+  /** Jump straight back into one of your open rooms from the lobby list. */
+  const openOwnedRoom = useCallback((id: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", id);
+    window.history.replaceState(null, "", url);
+    setError(undefined);
+    setNotice(undefined);
+    setGoneRoom(undefined);
+    setConnection("checking");
+    if (roomId === id) setAttempt(value => value + 1);
+    else setRoomId(id);
+  }, [roomId]);
   const isHost = !!room && room.hostId === room.youId;
   const media = room?.media;
   const currentRoomId = room?.id;
@@ -534,7 +559,7 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
           {roomId && connection !== "gone" && <p className="sheet-lede join-target">{isCustomCode(roomId) ? t("join.linkCode", { code: roomId }) : t("join.linkPrivate")}</p>}
           {defaultPassword.show && <DefaultPasswordNotice onDismiss={defaultPassword.dismiss} />}
           {notice && connection === "join" && <p ref={noticeRef} tabIndex={-1} className={notice.bad ? "room-error sheet-status" : "sheet-status"} role={notice.bad ? "alert" : "status"}>{t(notice.key)}</p>}
-          <OwnedRooms />
+          <OwnedRooms onOpen={openOwnedRoom} />
           {connection === "checking" ? <p role="status" className="sheet-note">{t("join.checking")}</p> : null}
           {connection === "gone" ? (
             <>

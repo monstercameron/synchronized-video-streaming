@@ -762,10 +762,17 @@ export const roomExists = (roomId: string) => !!database().prepare("SELECT 1 FRO
 
 export function listOwnedRooms(token?: string): OwnedRoom[] {
   if (!token) return [];
-  return database().prepare(`
-    SELECT id, (SELECT COUNT(*) FROM members WHERE room_id = rooms.id) AS people
-    FROM rooms WHERE owner_session_hash = ? ORDER BY rowid DESC
-  `).all(sessionHash(token)) as OwnedRoom[];
+  const hash = sessionHash(token);
+  const rows = database().prepare(`
+    SELECT id,
+      (SELECT COUNT(*) FROM members WHERE room_id = rooms.id) AS people,
+      CASE WHEN owner_session_hash = ? THEN 1 ELSE 0 END AS owned
+    FROM rooms
+    WHERE owner_session_hash = ?
+       OR EXISTS (SELECT 1 FROM members WHERE room_id = rooms.id AND session_hash = ?)
+    ORDER BY rowid DESC
+  `).all(hash, hash, hash) as { id: string; people: number; owned: number }[];
+  return rows.map(row => ({ id: row.id, people: row.people, owned: !!row.owned }));
 }
 
 export function closeOwnedRoom(id: string, token?: string) {

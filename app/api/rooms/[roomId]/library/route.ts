@@ -45,7 +45,6 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     assertAdmin(request);
     const media = getMedia(request.nextUrl.searchParams.get("mediaId"));
     if (!media) throw new RoomError(404, "err.media.notInLibrary");
-    if (room.mediaId === media.id) throw new RoomError(409, "err.delete.playing");
 
     await deleteMediaFiles(media);
     // The scan drops the video from the catalog and moves any room that was showing it onto another one.

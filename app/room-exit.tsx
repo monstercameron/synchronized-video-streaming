@@ -37,7 +37,7 @@ export function LeaveRoomButton({ onLeave, transfersHost }: { onLeave: () => Pro
   );
 }
 
-export function OwnedRooms() {
+export function OwnedRooms({ onOpen }: { onOpen?: (id: string) => void } = {}) {
   const { t, tn, say } = useI18n();
   const [rooms, setRooms] = useState<OwnedRoom[]>([]);
   const [confirming, setConfirming] = useState<string>();
@@ -92,17 +92,33 @@ export function OwnedRooms() {
           const prefix = room.id.slice(0, 6);
           const custom = isCustomCode(room.id);
           const label = custom ? room.id : `${prefix}…`;
+          const href = `/?room=${encodeURIComponent(room.id)}`;
           return (
             <li key={room.id}>
               <div><strong>{t(custom ? "admin.room.code" : "admin.room.private", { id: custom ? room.id : prefix })}</strong>
                 <small>{tn("admin.people", room.people)}</small></div>
-              <ConfirmButton
-                confirming={confirming === room.id} disabled={busy}
-                label={t("admin.close")} sureLabel={t("confirm.sure")}
-                aria={t("admin.closeAria", { id: label, people: tn("admin.people", room.people) })}
-                sureAria={t("admin.closeConfirm", { id: label })}
-                onClick={() => void close(room.id)}
-              />
+              <div className="owned-room-actions">
+                <a
+                  className="btn btn-primary owned-open"
+                  href={href}
+                  onClick={onOpen ? event => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    onOpen(room.id);
+                  } : undefined}
+                >
+                  {t("owner.open")}
+                </a>
+                {room.owned !== false && (
+                  <ConfirmButton
+                    confirming={confirming === room.id} disabled={busy}
+                    label={t("admin.close")} sureLabel={t("confirm.sure")}
+                    aria={t("admin.closeAria", { id: label, people: tn("admin.people", room.people) })}
+                    sureAria={t("admin.closeConfirm", { id: label })}
+                    onClick={() => void close(room.id)}
+                  />
+                )}
+              </div>
             </li>
           );
         })}
