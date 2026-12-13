@@ -1,8 +1,8 @@
-import { rm } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { readdir, rm } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { database } from "./db";
 import { invalidateMedia, listMedia, type MediaRecord } from "./media-catalog";
-import { mediaRoot, scanLibrary } from "./media-library";
+import { mediaRoot, scanLibrary, subtitleExtensions } from "./media-library";
 import { clearMeta } from "./media-meta";
 import { usageChanged } from "./media-quota";
 import { activeMediaIds, reassignMissingMedia, RoomError } from "./room-store";
@@ -83,7 +83,20 @@ export async function deleteMediaFiles(media: MediaRecord) {
     if (!folder || folder === ".") throw new RoomError(400, "err.delete.noFolder");
     await rm(inside(folder), { recursive: true, force: true });
   } else {
-    const files = [media.relPath, ...media.captions.map(caption => caption.file), ...(media.poster ? [media.poster] : [])];
+    const files = new Set([media.relPath, ...media.captions.map(caption => caption.file), ...(media.poster ? [media.poster] : [])]);
+    // Also remove any sibling sidecar subtitles matching this video's stem even if not yet indexed in captions.
+    const relDir = dirname(media.relPath) === "." ? "" : dirname(media.relPath);
+    const stemLower = basename(media.relPath, extname(media.relPath)).toLowerCase();
+    const entries = await readdir(relDir ? inside(relDir) : root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = extname(entry.name).toLowerCase();
+      if (!subtitleExtensions.includes(ext)) continue;
+      const baseLower = entry.name.slice(0, entry.name.length - ext.length).toLowerCase();
+      if (baseLower === stemLower || baseLower.startsWith(`${stemLower}.`)) {
+        files.add(relDir ? join(relDir, entry.name) : entry.name);
+      }
+    }
     for (const file of files) await rm(inside(file), { force: true });
   }
   clearMeta(media.id);

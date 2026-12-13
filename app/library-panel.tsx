@@ -104,7 +104,7 @@ function AddSubtitles({ roomId, media }: { roomId: string; media: MediaInfo }) {
   }
 
   return (
-    <Fold title={t("subs.add.legend")}>
+    <Fold title={t("subs.add.legend")} hint={media.title}>
       <div className="subs-form">
         <button className="btn btn-primary" type="button" onClick={() => picker.current?.click()} disabled={status?.busy}>{t("subs.upload.button")}</button>
         <input ref={picker} type="file" hidden multiple accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={add} />
@@ -247,12 +247,17 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
   }
 
   async function upload(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...(event.target.files ?? [])];
+    const picked = [...(event.target.files ?? [])];
     event.target.value = "";
+    const isSub = (name: string) => /\.(srt|vtt)$/i.test(name);
+    // Upload videos before subtitles so a mixed selection (video + .vtt files) attaches those subtitles to the new video.
+    const files = [...picked.filter(f => !isSub(f.name)), ...picked.filter(f => isSub(f.name))];
+    const uploadedVideoIds: string[] = [];
     for (const file of files) {
       const id = ++uploadCount.current;
       // Catch obvious problems here, so the server never has to turn a huge upload away mid-transfer.
-      const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+      const dot = file.name.lastIndexOf(".");
+      const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
       const refusal: Problem | undefined = limits && !limits.extensions.includes(extension) ? extension ? { key: "lib.refuse.type", params: { ext: extension } } : { key: "lib.refuse.typeNone" }
         : limits && file.size > limits.maxBytes ? { key: "lib.refuse.limit", params: { limit: size(limits.maxBytes) } }
         : storage && file.size > storage.free ? { key: "lib.refuse.space", params: { free: size(storage.free), quota: size(storage.quota), size: size(file.size) } } : undefined;
@@ -263,7 +268,13 @@ export function LibraryPanel({ room, isHost, send, quality, onQuality, profile }
       setUploads(list => [...list, { id, name: file.name, percent: 0 }]);
       const update = (change: Partial<Upload>) => setUploads(list => list.map(item => item.id === id ? { ...item, ...change } : item));
       try {
-        await putFile(`/api/rooms/${roomId}/library/upload?name=${encodeURIComponent(file.name)}`, file, percent => update({ percent }));
+        // Associate uploaded subtitles with the newly uploaded video (if 1 video was in this batch) or the currently selected video.
+        const targetMedia = isSub(file.name)
+          ? (uploadedVideoIds.length === 1 ? uploadedVideoIds[0] : (uploadedVideoIds.length === 0 && room.media && room.media.kind !== "youtube" ? room.media.id : undefined))
+          : undefined;
+        const query = `name=${encodeURIComponent(file.name)}${targetMedia ? `&media=${encodeURIComponent(targetMedia)}` : ""}`;
+        const res = await putFile<{ mediaId?: string }>(`/api/rooms/${roomId}/library/upload?${query}`, file, percent => update({ percent }));
+        if (!isSub(file.name) && res?.mediaId) uploadedVideoIds.push(res.mediaId);
         setUploads(list => list.filter(item => item.id !== id));
       } catch (reason) {
         update({ error: problemOf(reason, "upload.err.failed") });

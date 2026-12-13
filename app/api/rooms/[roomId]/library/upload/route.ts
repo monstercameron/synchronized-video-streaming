@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import type { NextRequest } from "next/server";
-import { getMedia } from "../../../../../media-catalog";
+import { getMedia, listMedia } from "../../../../../media-catalog";
 import { isMediaId } from "../../../../../room-shared";
 import { imageExtensions, mediaRoot, scanLibrary, subtitleExtensions, videoExtensions } from "../../../../../media-library";
 import { assertAdmin } from "../../../../../admin-auth";
@@ -110,16 +110,30 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       throw new RoomError(415, "err.upload.types", { types: allowed.join(", ") });
     }
 
-    // Subtitles for a specific video: the file is stored under the name the library looks for, which is
-    // "<video name>.<tag>.vtt" next to a single file, or "<tag>.vtt" inside an adaptive folder.
-    // `lang` is optional: when omitted, the track tag is inferred directly from the uploaded filename so
-    // the host can drop N .vtt/.srt files at once without picking a language code for each one.
-    const forMedia = request.nextUrl.searchParams.get("media");
+    // Subtitles are always linked to a single video: either the explicitly passed `?media=<id>`, or (when uploading
+    // `.vtt`/`.srt` via the main Upload button) the video whose filename matches, or the room's currently selected video.
+    // Storing them as `<videoStem>.<tag>.vtt` guarantees they show up on that video only and are deleted with it.
+    const extension = extname(name).toLowerCase();
+    const explicitMedia = request.nextUrl.searchParams.get("media");
+    let targetMediaId = explicitMedia;
+    if (!targetMediaId && subtitleExtensions.includes(extension)) {
+      const stemLower = name.slice(0, name.length - extension.length).toLowerCase();
+      const matchedByFilename = listMedia().find(item => {
+        if (item.kind !== "file") return false;
+        const vStem = basename(item.relPath, extname(item.relPath)).toLowerCase();
+        return stemLower === vStem || stemLower.startsWith(`${vStem}.`);
+      });
+      if (matchedByFilename) {
+        targetMediaId = matchedByFilename.id;
+      } else if (room.mediaId) {
+        const selected = getMedia(room.mediaId);
+        if (selected && selected.kind !== "youtube") targetMediaId = selected.id;
+      }
+    }
     let subtitleTarget: { relative: string; others: string[] } | undefined;
-    if (forMedia) {
-      const media = isMediaId(forMedia) ? getMedia(forMedia) : undefined;
-      if (!media) throw new RoomError(404, "err.media.notInLibrary");
-      const extension = extname(name).toLowerCase();
+    if (targetMediaId) {
+      const media = isMediaId(targetMediaId) ? getMedia(targetMediaId) : undefined;
+      if (!media || media.kind === "youtube") throw new RoomError(404, "err.media.notInLibrary");
       if (!subtitleExtensions.includes(extension)) throw new RoomError(415, "err.subs.type");
       const explicitLang = (request.nextUrl.searchParams.get("lang") ?? "").trim();
       if (explicitLang && !/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(explicitLang)) {
@@ -176,7 +190,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     partial = undefined;
     usageChanged();
     const scan = await scanLibrary();
-    return Response.json({ name: basename(finalName), errors: scan.errors }, { status: 201, headers: noStore });
+    const mediaId = !subtitleTarget && videoExtensions.includes(extension)
+      ? createHash("sha1").update(finalName.split(sep).join("/")).digest("base64url").slice(0, 16)
+      : targetMediaId ?? undefined;
+    return Response.json({ name: basename(finalName), mediaId, errors: scan.errors }, { status: 201, headers: noStore });
   } catch (error) {
     if (partial) await rm(partial, { force: true }).catch(() => {});
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
