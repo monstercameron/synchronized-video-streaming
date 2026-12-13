@@ -103,7 +103,9 @@ export function VideoDetails({ media, posterUrl, room, roomId, onClose }: {
             <div className="room-code details-code">
               <div><small>{t("details.code")}</small><strong>{room.code}</strong></div>
               <button className="btn" type="button" onClick={async () => {
-                try { await navigator.clipboard.writeText(room.code!); setCopied(true); } catch { /* The code is on screen to read out. */ }
+                const url = new URL("/", window.location.href);
+                url.searchParams.set("room", room.code!);
+                try { await navigator.clipboard.writeText(url.toString()); setCopied(true); } catch { /* The code is on screen to read out. */ }
               }}>{copied ? t("common.copied") : t("common.copy")}</button>
             </div>
           )}

@@ -311,7 +311,9 @@ export function RoomPanel({ room, identityName, isHost, send, quality, onQuality
             <div className="room-code">
               <div><small>{t("people.roomCode")}</small><strong>{room.id}</strong></div>
               <button className="btn" type="button" onClick={async () => {
-                try { await navigator.clipboard.writeText(room.id); setCodeCopied(true); } catch { /* The code is on screen to read out or type. */ }
+                const url = new URL("/", window.location.href);
+                url.searchParams.set("room", room.id);
+                try { await navigator.clipboard.writeText(url.toString()); setCodeCopied(true); } catch { /* The code is on screen to read out or type. */ }
               }} data-done={codeCopied}>{codeCopied ? `✓ ${t("common.copied")}` : t("people.copyCode")}</button>
             </div>
           )}
