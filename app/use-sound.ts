@@ -125,8 +125,13 @@ export function useSound(videoRef: RefObject<HTMLVideoElement | null>) {
       return;
     }
     try { video.volume = level; } catch { return; }
+    volumeRef.current = level;
+    setVolumeState(level);
     // Dragging up from silence should also unmute.
-    if (level > 0 && video.muted) video.muted = false;
+    if (level > 0 && video.muted) {
+      video.muted = false;
+      setMutedState(false);
+    }
   }, [videoRef, prepare]);
 
   const setMuted = useCallback((next: boolean) => {

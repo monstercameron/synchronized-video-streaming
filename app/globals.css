@@ -380,7 +380,7 @@ button { touch-action: manipulation; }
 
 .player:fullscreen > .player-deck {
   position: absolute;
-  z-index: 5;
+  z-index: 6;
   inset-inline: 0;
   inset-block-end: 0;
   padding: 1.5rem max(var(--gutter), env(safe-area-inset-right, 0px)) max(0.5rem, env(safe-area-inset-bottom, 0px)) max(var(--gutter), env(safe-area-inset-left, 0px));
@@ -601,7 +601,7 @@ input::placeholder { color: var(--muted); }
   /* Same as full screen: the button row floats over the picture and fades with the timeline. */
   .player > .player-deck {
     position: absolute;
-    z-index: 5;
+    z-index: 6;
     inset-inline: 0;
     inset-block-end: 0;
     display: flex;
@@ -2086,17 +2086,25 @@ button, [role="button"], [role="tab"], [role="radio"], select, summary { touch-a
   }
   .app:has(.player:not(:fullscreen) > .player-settings:not([data-closing="true"])) > .panel { visibility: hidden; z-index: 9; }
   .app:has(.player:not(:fullscreen) > .player-settings:not([data-closing="true"])) > .panel .mention-toast { visibility: visible; }
-  .player:not(:fullscreen) > .player-deck { position: relative; }
+  .player:not(:fullscreen) > .player-deck { position: relative; z-index: 6; }
   .player:not(:fullscreen) .volume-row {
     position: absolute;
-    z-index: 3;
+    z-index: 6;
     inset-inline: var(--gutter);
     inset-block-end: 100%;
     inline-size: auto;
     margin: 0 0 0.5rem;
-    background: #0b0e14e6;
-    border-color: #ffffff26;
+    background: #0b0e14f2;
+    border-color: #ffffff2e;
+    box-shadow: 0 0.5rem 1.5rem #000a;
   }
+  .player[data-volume="open"]:not(:fullscreen) .player-timeline {
+    inset-block-end: 4.125rem;
+    padding-block: 0.375rem;
+    background: linear-gradient(to top, #0000, #000000a6 45%, #0000);
+  }
+  .player[data-volume="open"][data-controls="on"]:not(:fullscreen) .subtitle-stack { bottom: calc(var(--sub-bottom, 7%) + 6.5rem); }
+  .player[data-volume="open"][data-controls="on"]:not(:fullscreen) .player-waiting { inset-block-end: 7.25rem; }
 }
 
 /* While the subtitles panel shows its sample line, the notices over the picture ("Waiting for the host…") would sit on top of it. */

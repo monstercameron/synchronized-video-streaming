@@ -611,19 +611,25 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
         </div>
 
         {volumeOpen && (
-          <div className="volume-row">
+          <div className="volume-row" id="yt-volume-row">
+            <button className="volume-mute" type="button" onClick={toggleMute} aria-label={muted ? t("player.unmute") : t("player.mute")} aria-pressed={muted}>
+              <PlayerIcon name={muted ? "muted" : "volume"} />
+            </button>
             <input
               className="volume-range"
               type="range"
               min={0}
               max={100}
-              step={5}
+              step={1}
               value={muted ? 0 : volume}
               aria-label={t("player.volume")}
               style={{ "--fill": `${muted ? 0 : volume}%` } as CSSProperties}
               onChange={event => changeVolume(Number(event.target.value))}
             />
-            <button className="settings-close" type="button" onClick={() => setVolumeOpen(false)} aria-label={t("player.volumeClose")}>✕</button>
+            <output htmlFor="yt-volume-row" className="volume-percent">{muted ? 0 : volume}%</output>
+            <button className="volume-close" type="button" onClick={() => setVolumeOpen(false)} aria-label={t("player.volumeClose")} title={t("player.volumeClose")}>
+              <PlayerIcon name="close" />
+            </button>
           </div>
         )}
 
