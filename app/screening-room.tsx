@@ -206,7 +206,17 @@ export function ScreeningRoom({ initialRoom, roomGone, initialSiteOpen, lockEnab
           const latency = received - sent;
           if (latency < best.latency) best = { latency, offset: serverTime - (sent + received) / 2 };
         }
-        if (!abort.signal.aborted) setClockOffset(best.offset);
+        if (!abort.signal.aborted && Number.isFinite(best.latency)) {
+          // Reject high-RTT network spikes once we already have an estimate, and blend gently so clock
+          // jitter never snaps playback mid-sentence.
+          setClockOffset(previous => {
+            if (previous === undefined) return best.offset;
+            if (best.latency > 800) return previous;
+            const delta = best.offset - previous;
+            if (Math.abs(delta) < 20) return previous;
+            return previous + delta * 0.3;
+          });
+        }
       } catch { /* Keep the last estimate during a dropped connection. */ }
       finally { clockPending = false; }
     }

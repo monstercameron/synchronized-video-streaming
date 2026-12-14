@@ -217,18 +217,51 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
   // Synchronize YouTube playback to the room clock.
   const id = room?.id;
   const playback = room?.playback;
-  const clockOffset = room?.clockOffset;
+  const hasClock = room?.clockOffset !== undefined;
+  const clockOffsetRef = useRef(room?.clockOffset);
+  clockOffsetRef.current = room?.clockOffset;
+  const tabIdRef = useRef(`${Date.now()}-${Math.random().toString(36).slice(2, 9)}`);
   const effectiveDuration = duration > 0 ? duration : (room?.duration && room.duration > 0 ? room.duration : Number.MAX_SAFE_INTEGER);
 
+  const claimTab = useCallback((roomId?: string) => {
+    if (!roomId || typeof BroadcastChannel === "undefined") return;
+    try {
+      const channel = new BroadcastChannel("screening-playback-tab");
+      channel.postMessage({ type: "claim", roomId, tabId: tabIdRef.current });
+      channel.close();
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
-    if (!ready || !id || !playback || clockOffset === undefined) return;
+    if (!id || typeof BroadcastChannel === "undefined") return;
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new BroadcastChannel("screening-playback-tab");
+      channel.onmessage = (event: MessageEvent<{ type?: string; roomId?: string; tabId?: string }>) => {
+        const msg = event.data;
+        if (msg?.type !== "claim" || msg.roomId !== id || msg.tabId === tabIdRef.current) return;
+        const yt = ytRef.current;
+        if (yt && yt.getPlayerState?.() === 1) {
+          heldRef.current = true;
+          setHeld(true);
+          yt.pauseVideo();
+        }
+      };
+      channel.postMessage({ type: "claim", roomId: id, tabId: tabIdRef.current });
+    } catch { /* ignore */ }
+    return () => { try { channel?.close(); } catch { /* ignore */ } };
+  }, [id]);
+
+  useEffect(() => {
+    if (!ready || !id || !playback || !hasClock) return;
     let disposed = false;
     let autoplayAttempts = 0;
 
     const sync = () => {
       const yt = ytRef.current;
-      if (disposed || !yt || !readyRef.current) return;
-      const now = performance.now() + clockOffset;
+      const offset = clockOffsetRef.current;
+      if (disposed || !yt || !readyRef.current || offset === undefined) return;
+      const now = performance.now() + offset;
       const target = playbackPosition(playback, now, effectiveDuration);
       const shouldPlay = playback.playing && now >= playback.anchorAt && target < effectiveDuration;
       const ytTime = Number(yt.getCurrentTime?.() ?? 0);
@@ -260,17 +293,17 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
         return;
       }
 
-      if (Math.abs(drift) > 0.85 || (newRevision && Math.abs(drift) > 0.3)) {
+      if (Math.abs(drift) > 1.25 || (newRevision && Math.abs(drift) > 0.35)) {
         const settling = !newRevision && isYtBuffering && performance.now() - lastSeekRef.current < 4500;
         if (!settling) {
           lastSeekRef.current = performance.now();
-          yt.seekTo(target + 0.3, true);
+          yt.seekTo(target + 0.25, true);
           try { yt.setPlaybackRate(1); } catch { /* ignore */ }
         }
-      } else if (isYtPlaying) {
+      } else if (isYtPlaying && performance.now() - lastSeekRef.current > 1500) {
         try {
           const rates = yt.getAvailablePlaybackRates?.() ?? [1];
-          const desired = Math.abs(drift) > 0.25 ? (drift > 0 ? 1.05 : 0.95) : 1;
+          const desired = Math.abs(drift) > 0.4 ? (drift > 0 ? 1.05 : 0.95) : 1;
           yt.setPlaybackRate(rates.includes(desired) ? desired : 1);
         } catch { /* ignore */ }
       }
@@ -287,6 +320,7 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
           setNeedsTap(true);
           return;
         }
+        claimTab(id);
         yt.playVideo();
       } else if (isYtPlaying) {
         autoplayAttempts = 0;
@@ -295,14 +329,14 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
     };
 
     sync();
-    const startTimer = setTimeout(sync, Math.max(0, playback.anchorAt - (performance.now() + clockOffset)));
-    const interval = setInterval(sync, playback.playing ? 400 : 1000);
+    const startTimer = setTimeout(sync, Math.max(0, playback.anchorAt - (performance.now() + (clockOffsetRef.current ?? 0))));
+    const interval = setInterval(sync, playback.playing ? 600 : 1000);
     return () => {
       disposed = true;
       clearTimeout(startTimer);
       clearInterval(interval);
     };
-  }, [ready, id, playback, clockOffset, effectiveDuration, scrubbing]);
+  }, [ready, id, playback, hasClock, effectiveDuration, scrubbing, claimTab]);
 
   // Track fullscreen state cleanly.
   useEffect(() => {
@@ -343,7 +377,8 @@ export const YouTubePlayer = memo(function YouTubePlayer({ videoId, title, media
     heldRef.current = false;
     setHeld(false);
     setNeedsTap(false);
-    const now = performance.now() + room.clockOffset;
+    claimTab(room.id);
+    const now = performance.now() + (clockOffsetRef.current ?? room.clockOffset);
     const target = playbackPosition(room.playback, now, effectiveDuration);
     lastSeekRef.current = performance.now();
     yt.seekTo(target + 0.25, true);
